@@ -1,0 +1,11 @@
+task_index,task,continual_world_env,mtcworld_env,cw_steps_at_checkpoint,mjx_steps_in_task,cw_success_at_checkpoint,mjx_success_at_checkpoint,cw_mean_success_last_100k,cw_final_success,mjx_final_success
+0,hammer,hammer-v1,hammer-v3,1000000,1004800,1.0,0,0.9,0.0,0
+1,push-wall,push-wall-v1,push-wall-v3,2000000,1004800,0.8,1,0.68,0.0,0
+2,faucet-close,faucet-close-v1,faucet-close-v3,3000000,1004800,0.8,1,0.94,0.0,0
+3,push-back,push-back-v1,push-back-v3,4000000,1004800,1.0,1,1.0,0.0,0
+4,stick-pull,stick-pull-v1,stick-pull-v3,5000000,1004800,0.9,0,0.86,0.0,0
+5,handle-press,handle-press-side-v1,handle-press-side-v3,6000000,1004800,1.0,1,0.98,0.0,0
+6,push,push-v1,push-v3,7000000,1004800,0.6,0.6,0.6,0.0,0
+7,shelf-place,shelf-place-v1,shelf-place-v3,8000000,1004800,0.7,1,0.56,0.0,0
+8,window-close,window-close-v1,window-close-v3,9000000,1004800,1.0,1,0.98,0.0,0
+9,peg-unplug,peg-unplug-side-v1,peg-unplug-v3,10000000,1004800,1.0,1,1.0,1.0,1
