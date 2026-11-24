@@ -1,0 +1,27 @@
+{
+  "sequence": "CW10",
+  "tasks": [
+    "hammer-v3",
+    "push-wall-v3",
+    "faucet-close-v3",
+    "push-back-v3",
+    "stick-pull-v3",
+    "handle-press-side-v3",
+    "push-v3",
+    "shelf-place-v3",
+    "window-close-v3",
+    "peg-unplug-side-v3"
+  ],
+  "seed": 0,
+  "cl_method": "rnd",
+  "num_envs": 128,
+  "steps_per_task": 1000000,
+  "chunk_steps": 50,
+  "expert_obs": 1000000,
+  "expert_buffer_size": 10000,
+  "distill_epochs": 5,
+  "distill_batch_size": 128,
+  "distill_lr": 0.0003,
+  "cl_reg_coef": 1.0,
+  "matrix": []
+}

@@ -1,0 +1,19 @@
+[
+  {
+    "id": "20261124T095824-1202179",
+    "date": "2026-11-24T09:58:24+03:00",
+    "folder": "/home/xiso/mtcworld_sac/runs/cw10_rnd",
+    "weights": null,
+    "metrics": "/home/xiso/mtcworld_sac/runs/cw10_rnd/metrics.json",
+    "algorithm": "rnd",
+    "flags": [
+      "--seed",
+      "0",
+      "--tasks",
+      "CW10"
+    ],
+    "steps": 0,
+    "tasks_trained": 0,
+    "comment": ""
+  }
+]
