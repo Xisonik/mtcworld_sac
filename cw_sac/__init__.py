@@ -1,1 +1,1 @@
-"""Finetuning SAC for Continual World on MTCWorldMJX."""
+"""SAC trainers for Continual World on MTCWorldMJX."""

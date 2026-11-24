@@ -166,6 +166,10 @@ class SAC:
         action, _ = _squash(raw, jnp.zeros(raw.shape[:1]))
         return action
 
+    def adjust_gradients(self, grads: Params, task_idx, pack) -> Params:
+        """Continual-learning hook. Finetuning returns the gradients unchanged."""
+        return grads
+
     def update(
         self,
         params: Params,
@@ -173,6 +177,8 @@ class SAC:
         opt_state,
         batch: dict,
         rng: jax.Array,
+        task_idx=None,
+        pack=None,
     ):
         rng_pi, rng_next = jax.random.split(rng)
         obs = batch["obs"]
@@ -231,11 +237,15 @@ class SAC:
 
         alpha_loss, alpha_grads = jax.value_and_grad(alpha_only)(params.log_alpha)
 
-        grads = Params(
-            actor=actor_grads,
-            critic1=critic_grads.critic1,
-            critic2=critic_grads.critic2,
-            log_alpha=alpha_grads,
+        grads = self.adjust_gradients(
+            Params(
+                actor=actor_grads,
+                critic1=critic_grads.critic1,
+                critic2=critic_grads.critic2,
+                log_alpha=alpha_grads,
+            ),
+            task_idx,
+            pack,
         )
         updates, opt_state = self.tx.update(grads, opt_state, params)
         params = optax.apply_updates(params, updates)

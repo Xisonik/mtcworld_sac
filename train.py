@@ -1,9 +1,11 @@
-"""Train finetuning SAC on CW10 with MTCWorldMJX.
+"""Train SAC on CW10 or CW20 with MTCWorldMJX.
 
-Tasks run one after another. Within a task, ``num_envs`` lanes step on GPU.
-After ``update_after`` env steps, Adam runs once per env step, in bursts of
-``update_every``, matching Continual World's ratio. The replay buffer and
-Adam moments reset on each task boundary. Network weights do not.
+``--cl-method finetune`` is Continual World without a continual-learning penalty.
+``--cl-method packnet`` adds PackNet on the shared MLP. Tasks run one after another.
+Within a task, ``num_envs`` lanes step on GPU. After ``update_after`` env steps,
+Adam runs once per env step, in bursts of ``update_every``. The replay buffer and
+Adam moments reset on each task boundary. Finetuning keeps the network weights.
+PackNet prunes them at the boundary, then retrains the surviving weights.
 """
 
 from __future__ import annotations
@@ -19,8 +21,11 @@ import argparse
 import csv
 import gc
 import json
+import sys
 import time
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import jax
 import jax.numpy as jnp
@@ -32,7 +37,11 @@ from MTCWorldMJX.cw_benchmarks import CW_EPISODE_HORIZON, CW_STEPS_PER_TASK, TAS
 
 from cw_sac import buffer as replay
 from cw_sac.agent import OBS_BODY, SAC
+from cw_sac.packnet import PackNetSAC, make_pack_updater, view_actor
 from cw_sac.rollout import make_env, make_task_fns
+
+_EXPERIMENTS_PATH = Path(__file__).resolve().parent / "experiments"
+_MOSCOW = ZoneInfo("Europe/Moscow")
 
 
 def _sci2int(text: str) -> int:
@@ -164,12 +173,27 @@ def _payload(params, targets) -> dict:
     }
 
 
-def _save_params(path: Path, params, targets) -> None:
-    path.write_bytes(to_bytes(_payload(params, targets)))
+def _pack_payload(pack) -> dict:
+    return {
+        "actor_owner": pack.actor_owner,
+        "critic1_owner": pack.critic1_owner,
+        "critic2_owner": pack.critic2_owner,
+        "freeze": pack.freeze,
+    }
 
 
-def _load_params(path: Path, params, targets):
-    loaded = from_bytes(_payload(params, targets), path.read_bytes())
+def _save_params(path: Path, params, targets, pack=None) -> None:
+    payload = _payload(params, targets)
+    if pack is not None:
+        payload["pack"] = _pack_payload(pack)
+    path.write_bytes(to_bytes(payload))
+
+
+def _load_params(path: Path, params, targets, pack=None):
+    template = _payload(params, targets)
+    if pack is not None:
+        template["pack"] = _pack_payload(pack)
+    loaded = from_bytes(template, path.read_bytes())
     params = params._replace(
         actor=loaded["actor"],
         critic1=loaded["critic1"],
@@ -180,7 +204,70 @@ def _load_params(path: Path, params, targets):
         critic1=loaded["target_critic1"],
         critic2=loaded["target_critic2"],
     )
-    return params, targets
+    if pack is None:
+        return params, targets, None
+    raw = loaded["pack"]
+    pack = pack._replace(
+        actor_owner=raw["actor_owner"],
+        critic1_owner=raw["critic1_owner"],
+        critic2_owner=raw["critic2_owner"],
+        freeze=jnp.asarray(raw["freeze"]),
+    )
+    return params, targets, pack
+
+
+def _load_experiments() -> list:
+    if not _EXPERIMENTS_PATH.exists():
+        return []
+    text = _EXPERIMENTS_PATH.read_text().strip()
+    if not text:
+        return []
+    rows = json.loads(text)
+    if not isinstance(rows, list):
+        raise ValueError(f"{_EXPERIMENTS_PATH} must be a JSON list")
+    return rows
+
+
+def _save_experiments(rows: list) -> None:
+    tmp = _EXPERIMENTS_PATH.with_name(_EXPERIMENTS_PATH.name + ".tmp")
+    tmp.write_text(json.dumps(rows, indent=2, ensure_ascii=False) + "\n")
+    tmp.replace(_EXPERIMENTS_PATH)
+
+
+def _begin_experiment(args: argparse.Namespace, log_dir: Path, steps: int) -> str:
+    """Append one row. Later checkpoints update this same row."""
+    run_id = datetime.now(_MOSCOW).strftime("%Y%m%dT%H%M%S") + f"-{os.getpid()}"
+    weights = None if args.resume is None else str(Path(args.resume).resolve())
+    rows = _load_experiments()
+    rows.append(
+        {
+            "id": run_id,
+            "date": datetime.now(_MOSCOW).isoformat(timespec="seconds"),
+            "folder": str(log_dir.resolve()),
+            "weights": weights,
+            "metrics": str((log_dir / "metrics.json").resolve()),
+            "algorithm": args.cl_method,
+            "flags": [str(flag) for flag in args.flags],
+            "steps": int(steps),
+            "tasks_trained": int(args.start_task),
+            "comment": args.comment,
+        }
+    )
+    _save_experiments(rows)
+    print(f"experiment {run_id} -> {_EXPERIMENTS_PATH}", flush=True)
+    return run_id
+
+
+def _update_experiment(run_id: str, *, weights: Path, steps: int, tasks_trained: int) -> None:
+    rows = _load_experiments()
+    for row in rows:
+        if row.get("id") == run_id:
+            row["weights"] = str(Path(weights).resolve())
+            row["steps"] = int(steps)
+            row["tasks_trained"] = int(tasks_trained)
+            _save_experiments(rows)
+            return
+    raise RuntimeError(f"experiment {run_id} is missing from {_EXPERIMENTS_PATH}")
 
 
 def _scores_dict(matrix: list[list[float]]) -> dict:
@@ -197,10 +284,12 @@ def _scores_dict(matrix: list[list[float]]) -> dict:
 
 
 def train(args: argparse.Namespace) -> None:
-    tasks = list(TASK_SEQS["CW10"][: args.num_tasks])
+    sequence = TASK_SEQS[args.tasks]
+    limit = len(sequence) if args.num_tasks is None else args.num_tasks
+    if not 1 <= limit <= len(sequence):
+        raise ValueError(f"num_tasks must be in 1..{len(sequence)} for {args.tasks}")
+    tasks = list(sequence[:limit])
     num_tasks = len(tasks)
-    if not 1 <= num_tasks <= len(TASK_SEQS["CW10"]):
-        raise ValueError(f"num_tasks must be in 1..{len(TASK_SEQS['CW10'])}")
     if args.start_task < 0 or args.start_task >= num_tasks:
         raise ValueError(f"start_task must be in 0..{num_tasks - 1}")
     if args.start_task and args.resume is None:
@@ -218,36 +307,62 @@ def train(args: argparse.Namespace) -> None:
     log_dir = Path(args.log_dir)
     log_dir.mkdir(parents=True, exist_ok=True)
     print("JAX devices:", jax.devices(), flush=True)
+    print(f"{args.tasks}: {num_tasks} tasks", flush=True)
 
-    agent = SAC(
-        num_tasks,
+    sac_kwargs = dict(
         lr=args.lr,
         gamma=args.gamma,
         polyak=args.polyak,
         target_std=args.target_std,
     )
+    pack = None
+    if args.cl_method == "packnet":
+        agent = PackNetSAC(
+            num_tasks,
+            retrain_steps=args.packnet_retrain_steps,
+            regularize_critic=args.regularize_critic,
+            clipnorm=args.clipnorm,
+            **sac_kwargs,
+        )
+        print(
+            f"PackNet  retrain {args.packnet_retrain_steps}"
+            f"  clipnorm {args.clipnorm}"
+            f"  regularize_critic {args.regularize_critic}",
+            flush=True,
+        )
+    else:
+        agent = SAC(num_tasks, **sac_kwargs)
     rng = jax.random.PRNGKey(args.seed)
     rng, init_rng = jax.random.split(rng)
-    params, targets, opt_state = agent.init(init_rng)
+    if args.cl_method == "packnet":
+        params, targets, opt_state, pack = agent.init(init_rng)
+        updater = make_pack_updater(agent, args.batch_size)
+    else:
+        params, targets, opt_state = agent.init(init_rng)
+        updater = make_updater(agent, args.batch_size)
     if args.resume is not None:
         print(f"loading {args.resume}", flush=True)
-        params, targets = _load_params(args.resume, params, targets)
-    updater = make_updater(agent, args.batch_size)
+        params, targets, pack = _load_params(args.resume, params, targets, pack)
     buf = replay.empty(args.replay_size, OBS_BODY + num_tasks)
 
     # Eval lanes are a separate, small model. The training model is one task
     # at a time. Keeping every 128-lane model resident fills a 16 GB GPU.
-    eval_fns: dict[str, object] = {}
+    # CW20 repeats each env name with a new head. The one-hot is closed over
+    # in the jitted eval, so the cache key is the task index, not the name.
+    # The simulator itself is shared across the two passes of one env.
+    eval_envs: dict[str, object] = {}
+    eval_fns: dict[int, object] = {}
 
     def eval_fn(name: str, task_idx: int):
-        if name not in eval_fns:
-            print(f"loading {name}", flush=True)
-            env = make_env(name, args.eval_episodes)
+        if task_idx not in eval_fns:
+            if name not in eval_envs:
+                print(f"loading {name}", flush=True)
+                eval_envs[name] = make_env(name, args.eval_episodes)
             _initial, _collect, evaluate = make_task_fns(
-                agent, env, task_idx, args.eval_episodes, args.eval_episodes
+                agent, eval_envs[name], task_idx, args.eval_episodes, args.eval_episodes
             )
-            eval_fns[name] = evaluate
-        return eval_fns[name]
+            eval_fns[task_idx] = evaluate
+        return eval_fns[task_idx]
 
     metrics_path = log_dir / "metrics.json"
     matrix: list[list[float]] = []
@@ -258,18 +373,30 @@ def train(args: argparse.Namespace) -> None:
             raise ValueError(
                 f"{metrics_path} has {len(matrix)} finished tasks, expected {args.start_task}"
             )
+        previous_sequence = previous.get("sequence", "CW10")
+        if previous_sequence != args.tasks:
+            raise ValueError(
+                f"{metrics_path} is {previous_sequence}, this run is {args.tasks}"
+            )
     history = {
+        "sequence": args.tasks,
         "tasks": tasks,
         "seed": args.seed,
+        "cl_method": args.cl_method,
         "num_envs": args.num_envs,
         "steps_per_task": args.steps_per_task,
         "chunk_steps": args.chunk_steps,
         "matrix": matrix,
     }
+    if args.cl_method == "packnet":
+        history["packnet_retrain_steps"] = args.packnet_retrain_steps
+        history["clipnorm"] = args.clipnorm
+        history["regularize_critic"] = args.regularize_critic
     _configure_gpu()
     curve_path = log_dir / "current_task_success.csv"
     _open_curve(curve_path, args.start_task)
     done_steps = args.start_task * _task_env_steps(args.steps_per_task, chunk_transitions)
+    experiment_id = _begin_experiment(args, log_dir, done_steps)
 
     for task_idx, name in enumerate(tasks):
         if task_idx < args.start_task:
@@ -314,9 +441,21 @@ def train(args: argparse.Namespace) -> None:
             task_steps += new_steps
             metrics = None
             if n_updates:
-                params, targets, opt_state, rng, metrics = updater(
-                    params, targets, opt_state, buf, rng, jnp.int32(n_updates)
-                )
+                if pack is None:
+                    params, targets, opt_state, rng, metrics = updater(
+                        params, targets, opt_state, buf, rng, jnp.int32(n_updates)
+                    )
+                else:
+                    params, targets, opt_state, rng, metrics = updater(
+                        params,
+                        targets,
+                        opt_state,
+                        buf,
+                        rng,
+                        jnp.int32(n_updates),
+                        jnp.int32(task_idx),
+                        pack,
+                    )
             # Lanes share the episode clock, and chunk_steps divides the horizon,
             # so a timeout falls on a chunk boundary. Reset without reading the device.
             if (task_steps // args.num_envs) % CW_EPISODE_HORIZON == 0:
@@ -339,18 +478,23 @@ def train(args: argparse.Namespace) -> None:
                         f"  pi { _block_scalar(metrics['pi_loss']):.3f}"
                         f"  q1 {_block_scalar(metrics['q1_loss']):.3f}"
                     )
-                rng, eval_rng = jax.random.split(rng)
-                test_success, _test_return = current_eval(params.actor, eval_rng, False)
-                test_success = _block_scalar(test_success)
-                _append_curve(
-                    curve_path,
-                    done_steps + task_steps,
-                    task_steps,
-                    task_idx,
-                    name,
-                    test_success,
-                )
-                message += f"  test_success {test_success:.3f}"
+                # PackNet's boundary eval is after prune and retrain, below.
+                if pack is None or task_steps < args.steps_per_task:
+                    rng, eval_rng = jax.random.split(rng)
+                    actor = params.actor
+                    if pack is not None:
+                        actor = view_actor(actor, pack.actor_owner, jnp.int32(task_idx))
+                    test_success, _test_return = current_eval(actor, eval_rng, False)
+                    test_success = _block_scalar(test_success)
+                    _append_curve(
+                        curve_path,
+                        done_steps + task_steps,
+                        task_steps,
+                        task_idx,
+                        name,
+                        test_success,
+                    )
+                    message += f"  test_success {test_success:.3f}"
                 print(message, flush=True)
                 last_log = task_steps
                 logged_steps = task_steps
@@ -367,9 +511,32 @@ def train(args: argparse.Namespace) -> None:
             initial_state,
             _evaluate,
             env,
-            current_eval,
-            eval_env,
         )
+        _release_gpu({})
+
+        if pack is not None and task_idx < num_tasks - 1:
+            print(f"task {task_idx} {name}: packnet prune and retrain", flush=True)
+            params, targets, pack, opt_state, rng, prune_perc = agent.finish_task(
+                params, targets, pack, opt_state, buf, rng, task_idx, updater
+            )
+            print(
+                f"task {task_idx} {name}: pruned {prune_perc:.3f}"
+                f" of this task's kernels, retrained {args.packnet_retrain_steps}",
+                flush=True,
+            )
+
+        if pack is not None:
+            rng, eval_rng = jax.random.split(rng)
+            actor = view_actor(params.actor, pack.actor_owner, jnp.int32(task_idx))
+            test_success, _test_return = current_eval(actor, eval_rng, False)
+            test_success = _block_scalar(test_success)
+            _append_curve(curve_path, done_steps, task_steps, task_idx, name, test_success)
+            print(
+                f"task {task_idx} {name}  steps {task_steps}  test_success {test_success:.3f}",
+                flush=True,
+            )
+
+        del current_eval, eval_env
         _release_gpu({})
 
         print(f"task {task_idx} {name}: eval", flush=True)
@@ -377,13 +544,24 @@ def train(args: argparse.Namespace) -> None:
         for eval_idx, eval_name in enumerate(tasks):
             evaluate = eval_fn(eval_name, eval_idx)
             rng, eval_rng = jax.random.split(rng)
-            success, _mean_return = evaluate(params.actor, eval_rng, False)
+            actor = params.actor
+            if pack is not None:
+                actor = view_actor(actor, pack.actor_owner, jnp.int32(eval_idx))
+            success, _mean_return = evaluate(actor, eval_rng, False)
             row.append(_block_scalar(success))
-            print(f"  {eval_name} success {row[-1]:.3f}", flush=True)
-        _release_gpu(eval_fns)
+            print(f"  {eval_idx} {eval_name} success {row[-1]:.3f}", flush=True)
+        eval_fns.clear()
+        _release_gpu(eval_envs)
         matrix.append(row)
-        _save_params(log_dir / f"task_{task_idx}.msgpack", params, targets)
+        weights_path = log_dir / f"task_{task_idx}.msgpack"
+        _save_params(weights_path, params, targets, pack)
         (log_dir / "metrics.json").write_text(json.dumps(history, indent=2))
+        _update_experiment(
+            experiment_id,
+            weights=weights_path,
+            steps=done_steps,
+            tasks_trained=task_idx + 1,
+        )
 
     scores = _scores_dict(matrix)
     history["scores"] = scores
@@ -397,10 +575,27 @@ def train(args: argparse.Namespace) -> None:
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Finetuning SAC on CW10 / MTCWorldMJX")
+    parser = argparse.ArgumentParser(description="SAC on CW10 or CW20 / MTCWorldMJX")
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument(
+        "--tasks",
+        choices=tuple(sorted(TASK_SEQS)),
+        default="CW10",
+        help="CW20 is the CW10 order twice, with a new head on the second pass.",
+    )
+    parser.add_argument(
+        "--cl-method",
+        choices=("finetune", "packnet"),
+        default="finetune",
+        help="finetune keeps one network. packnet prunes the shared MLP after each task.",
+    )
     parser.add_argument("--num-envs", type=int, default=128)
-    parser.add_argument("--num-tasks", type=int, default=10)
+    parser.add_argument(
+        "--num-tasks",
+        type=int,
+        default=None,
+        help="Use the first N tasks of --tasks. Default is the whole sequence.",
+    )
     parser.add_argument("--steps-per-task", type=_sci2int, default=CW_STEPS_PER_TASK)
     parser.add_argument("--chunk-steps", type=int, default=50)
     parser.add_argument("--start-steps", type=_sci2int, default=10_000)
@@ -414,7 +609,29 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--target-std", type=float, default=0.089)
     parser.add_argument("--eval-episodes", type=int, default=10)
     parser.add_argument("--log-every", type=_sci2int, default=20_000)
-    parser.add_argument("--log-dir", type=Path, default=Path("runs/cw10"))
+    parser.add_argument(
+        "--packnet-retrain-steps",
+        type=_sci2int,
+        default=100_000,
+        help="Adam steps on the current replay after each PackNet prune. Paper run is 100000.",
+    )
+    parser.add_argument(
+        "--clipnorm",
+        type=float,
+        default=2e-5,
+        help="PackNet global-norm clip, applied to actor, critics and alpha separately. 0 disables it.",
+    )
+    parser.add_argument(
+        "--regularize-critic",
+        action="store_true",
+        help="Pack the shared critic trunks as well as the actor. Continual World leaves this off.",
+    )
+    parser.add_argument("--log-dir", type=Path, default=None)
+    parser.add_argument(
+        "--comment",
+        default="",
+        help="Note stored with this run in the experiments file.",
+    )
     parser.add_argument("--start-task", type=int, default=0)
     parser.add_argument(
         "--resume",
@@ -422,7 +639,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=None,
         help="Checkpoint to load before --start-task. Optimizer and replay still reset.",
     )
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    args.flags = list(sys.argv[1:] if argv is None else argv)
+    if args.log_dir is None:
+        stem = args.tasks.lower()
+        if args.cl_method == "packnet":
+            stem += "_packnet"
+        args.log_dir = Path("runs") / stem
+    if args.cl_method != "packnet" and args.regularize_critic:
+        raise ValueError("--regularize-critic applies only with --cl-method packnet")
+    return args
 
 
 if __name__ == "__main__":
