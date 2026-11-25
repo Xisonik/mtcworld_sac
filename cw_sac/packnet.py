@@ -136,7 +136,7 @@ def view_actor(actor, owner, seq_idx):
 
 
 def make_pack_updater(agent: "PackNetSAC", batch_size: int):
-    metric_keys = ("pi_loss", "q1_loss", "q2_loss", "alpha_loss")
+    metric_keys = ("pi_loss", "q1_loss", "q2_loss", "alpha_loss", "bc_loss")
 
     @jax.jit
     def run(params, targets, opt_state, buf, rng, n_updates, task_idx, pack):

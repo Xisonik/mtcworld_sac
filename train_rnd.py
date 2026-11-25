@@ -1,4 +1,4 @@
-"""Reset-Distill on CW10 or CW20 with the MTCWorldMJX SAC actor.
+"""Reset-Distill on CW10, CW20, CW30, CW40 or CW50 with the MTCWorldMJX SAC actor.
 
 Two phases. Each task first trains a fresh SAC from a random initialization
 on that task alone: that reset is what avoids negative transfer. The expert
@@ -542,7 +542,7 @@ def train(args: argparse.Namespace) -> None:
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Reset-Distill SAC on CW10 or CW20 / MTCWorldMJX")
+    parser = argparse.ArgumentParser(description="Reset-Distill SAC on CW10–CW50 / MTCWorldMJX")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--tasks", choices=tuple(sorted(TASK_SEQS)), default="CW10")
     parser.add_argument("--num-tasks", type=int, default=None)

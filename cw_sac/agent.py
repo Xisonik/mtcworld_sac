@@ -170,6 +170,11 @@ class SAC:
         """Continual-learning hook. Finetuning returns the gradients unchanged."""
         return grads
 
+    def policy_penalty(self, actor_params, task_idx, pack) -> jax.Array:
+        """Extra term on the actor loss. Finetuning adds nothing."""
+        del actor_params, task_idx, pack
+        return jnp.zeros((), dtype=jnp.float32)
+
     def update(
         self,
         params: Params,
@@ -202,8 +207,9 @@ class SAC:
             q1 = self.critic.apply(params.critic1, obs, pi)
             q2 = self.critic.apply(params.critic2, obs, pi)
             alpha = jax.lax.stop_gradient(jnp.exp(alpha_per(params.log_alpha)))
-            loss = jnp.mean(alpha * logp - jnp.minimum(q1, q2))
-            return loss, (loss, logp)
+            sac_loss = jnp.mean(alpha * logp - jnp.minimum(q1, q2))
+            penalty = self.policy_penalty(actor_params, task_idx, pack)
+            return sac_loss + penalty, (sac_loss, logp, penalty)
 
         def critic_loss(critic_params: Critics):
             pi_next, logp_next = sample(params.actor, next_obs, rng_next)
@@ -222,7 +228,7 @@ class SAC:
             q2_loss = 0.5 * jnp.mean((q2 - backup) ** 2)
             return q1_loss + q2_loss, (q1_loss, q2_loss)
 
-        actor_grads, (pi_loss, logp) = jax.grad(actor_loss, has_aux=True)(params.actor)
+        actor_grads, (pi_loss, logp, bc_loss) = jax.grad(actor_loss, has_aux=True)(params.actor)
 
         def critic_loss_box(box: Critics):
             return critic_loss(box)
@@ -262,5 +268,6 @@ class SAC:
             "q1_loss": q1_loss,
             "q2_loss": q2_loss,
             "alpha_loss": alpha_loss,
+            "bc_loss": bc_loss,
         }
         return params, targets, opt_state, metrics

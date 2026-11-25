@@ -1,4 +1,4 @@
-"""Train SAC on CW10 or CW20 with MTCWorldMJX.
+"""Train SAC on CW10, CW20, CW30, CW40 or CW50 with MTCWorldMJX.
 
 ``--cl-method finetune`` is Continual World without a continual-learning penalty.
 ``--cl-method packnet`` adds PackNet on the shared MLP. Tasks run one after another.
@@ -63,7 +63,7 @@ def updates_in_range(start: int, end: int, update_after: int, update_every: int)
 
 
 def make_updater(agent: SAC, batch_size: int):
-    metric_keys = ("pi_loss", "q1_loss", "q2_loss", "alpha_loss")
+    metric_keys = ("pi_loss", "q1_loss", "q2_loss", "alpha_loss", "bc_loss")
 
     @jax.jit
     def run(params, targets, opt_state, buf, rng, n_updates):
@@ -347,9 +347,8 @@ def train(args: argparse.Namespace) -> None:
 
     # Eval lanes are a separate, small model. The training model is one task
     # at a time. Keeping every 128-lane model resident fills a 16 GB GPU.
-    # CW20 repeats each env name with a new head. The one-hot is closed over
-    # in the jitted eval, so the cache key is the task index, not the name.
-    # The simulator itself is shared across the two passes of one env.
+    # One simulator is kept per distinct env name. The one-hot is closed over
+    # in the jitted eval, so the cache key is the task index.
     eval_envs: dict[str, object] = {}
     eval_fns: dict[int, object] = {}
 
@@ -575,13 +574,13 @@ def train(args: argparse.Namespace) -> None:
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="SAC on CW10 or CW20 / MTCWorldMJX")
+    parser = argparse.ArgumentParser(description="SAC on CW10–CW50 / MTCWorldMJX")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument(
         "--tasks",
         choices=tuple(sorted(TASK_SEQS)),
         default="CW10",
-        help="CW20 is the CW10 order twice, with a new head on the second pass.",
+        help="CW10 is the published order. CW20, CW30, CW40 and CW50 extend it with further unique tasks.",
     )
     parser.add_argument(
         "--cl-method",

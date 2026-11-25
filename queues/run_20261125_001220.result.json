@@ -1,0 +1,38 @@
+{
+  "queue": "/home/xiso/mtcworld_sac/queues/run_20261125_001220.json",
+  "results": [
+    {
+      "name": "recall CW10 seed 0",
+      "algorithm": "recall",
+      "tasks": "CW10",
+      "seed": 0,
+      "comment": "seed0",
+      "exit_code": 0,
+      "started": "2026-11-25T00:13:18+03:00",
+      "finished": "2026-11-25T06:37:26+03:00",
+      "seconds": 23047.2
+    },
+    {
+      "name": "wave CW10 seed 0",
+      "algorithm": "wave",
+      "tasks": "CW10",
+      "seed": 0,
+      "comment": "seed0",
+      "exit_code": 0,
+      "started": "2026-11-25T06:37:26+03:00",
+      "finished": "2026-11-25T09:46:36+03:00",
+      "seconds": 11350.2
+    },
+    {
+      "name": "packnet CW30 seed 0",
+      "algorithm": "packnet",
+      "tasks": "CW30",
+      "seed": 0,
+      "comment": "",
+      "exit_code": 0,
+      "started": "2026-11-25T09:46:36+03:00",
+      "finished": "2026-11-25T16:32:38+03:00",
+      "seconds": 24361.9
+    }
+  ]
+}

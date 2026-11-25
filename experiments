@@ -3,7 +3,7 @@
     "id": "20261124T095824-1202179",
     "date": "2026-11-24T09:58:24+03:00",
     "folder": "/home/xiso/mtcworld_sac/runs/cw10_rnd",
-    "weights": null,
+    "weights": "/home/xiso/mtcworld_sac/runs/cw10_rnd/task_9.msgpack",
     "metrics": "/home/xiso/mtcworld_sac/runs/cw10_rnd/metrics.json",
     "algorithm": "rnd",
     "flags": [
@@ -12,8 +12,139 @@
       "--tasks",
       "CW10"
     ],
-    "steps": 0,
-    "tasks_trained": 0,
+    "steps": 10048000,
+    "tasks_trained": 10,
+    "comment": ""
+  },
+  {
+    "id": "20261124T143306-1292869",
+    "date": "2026-11-24T14:33:06+03:00",
+    "folder": "/home/xiso/mtcworld_sac/runs/cw10_clonex",
+    "weights": "/home/xiso/mtcworld_sac/runs/cw10_clonex/task_9.msgpack",
+    "metrics": "/home/xiso/mtcworld_sac/runs/cw10_clonex/metrics.json",
+    "algorithm": "clonex",
+    "flags": [
+      "--seed",
+      "0",
+      "--tasks",
+      "CW10"
+    ],
+    "steps": 10048000,
+    "tasks_trained": 10,
+    "comment": ""
+  },
+  {
+    "id": "20261124T172525-1371340",
+    "date": "2026-11-24T17:25:25+03:00",
+    "folder": "/home/xiso/mtcworld_sac/runs/cw10_recall",
+    "weights": "/home/xiso/mtcworld_sac/runs/cw10_recall/task_9.msgpack",
+    "metrics": "/home/xiso/mtcworld_sac/runs/cw10_recall/metrics.json",
+    "algorithm": "recall",
+    "flags": [
+      "--seed",
+      "0",
+      "--tasks",
+      "CW10"
+    ],
+    "steps": 10048000,
+    "tasks_trained": 10,
+    "comment": ""
+  },
+  {
+    "id": "20261124T200146-1445175",
+    "date": "2026-11-24T20:01:46+03:00",
+    "folder": "/home/xiso/mtcworld_sac/runs/cw10_wave",
+    "weights": "/home/xiso/mtcworld_sac/runs/cw10_wave/task_9.msgpack",
+    "metrics": "/home/xiso/mtcworld_sac/runs/cw10_wave/metrics.json",
+    "algorithm": "wave",
+    "flags": [
+      "--seed",
+      "0",
+      "--tasks",
+      "CW10"
+    ],
+    "steps": 10048000,
+    "tasks_trained": 10,
+    "comment": ""
+  },
+  {
+    "id": "20261125T001326-1546709",
+    "date": "2026-11-25T00:13:26+03:00",
+    "folder": "/home/xiso/mtcworld_sac/runs/cw10_recall_seed0",
+    "weights": "/home/xiso/mtcworld_sac/runs/cw10_recall_seed0/task_9.msgpack",
+    "metrics": "/home/xiso/mtcworld_sac/runs/cw10_recall_seed0/metrics.json",
+    "algorithm": "recall",
+    "flags": [
+      "--seed",
+      "0",
+      "--tasks",
+      "CW10",
+      "--log-dir",
+      "runs/cw10_recall_seed0",
+      "--comment",
+      "seed0"
+    ],
+    "steps": 10048000,
+    "tasks_trained": 10,
+    "comment": "seed0"
+  },
+  {
+    "id": "20261125T063734-1611258",
+    "date": "2026-11-25T06:37:34+03:00",
+    "folder": "/home/xiso/mtcworld_sac/runs/cw10_wave_seed0",
+    "weights": "/home/xiso/mtcworld_sac/runs/cw10_wave_seed0/task_9.msgpack",
+    "metrics": "/home/xiso/mtcworld_sac/runs/cw10_wave_seed0/metrics.json",
+    "algorithm": "wave",
+    "flags": [
+      "--seed",
+      "0",
+      "--tasks",
+      "CW10",
+      "--log-dir",
+      "runs/cw10_wave_seed0",
+      "--comment",
+      "seed0"
+    ],
+    "steps": 10048000,
+    "tasks_trained": 10,
+    "comment": "seed0"
+  },
+  {
+    "id": "20261125T094643-1660809",
+    "date": "2026-11-25T09:46:43+03:00",
+    "folder": "/home/xiso/mtcworld_sac/runs/cw30_packnet",
+    "weights": "/home/xiso/mtcworld_sac/runs/cw30_packnet/task_29.msgpack",
+    "metrics": "/home/xiso/mtcworld_sac/runs/cw30_packnet/metrics.json",
+    "algorithm": "packnet",
+    "flags": [
+      "--cl-method",
+      "packnet",
+      "--seed",
+      "0",
+      "--tasks",
+      "CW30"
+    ],
+    "steps": 30144000,
+    "tasks_trained": 30,
+    "comment": ""
+  },
+  {
+    "id": "20261125T163244-1964861",
+    "date": "2026-11-25T16:32:44+03:00",
+    "folder": "/home/xiso/mtcworld_sac/runs/cw50_packnet",
+    "weights": "/home/xiso/mtcworld_sac/runs/cw50_packnet/task_21.msgpack",
+    "metrics": "/home/xiso/mtcworld_sac/runs/cw50_packnet/metrics.json",
+    "algorithm": "packnet",
+    "flags": [
+      "--cl-method",
+      "packnet",
+      "--seed",
+      "0",
+      "--tasks",
+      "CW50"
+    ],
+    "steps": 22105600,
+    "tasks_trained": 22,
     "comment": ""
   }
 ]
