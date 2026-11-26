@@ -364,6 +364,9 @@ class WaveActor(nn.Module):
 
     LayerNorm, the mean bias and log std belong to one task. The task index
     selects them, so a later mask cannot move an earlier task's noise.
+    The first-layer mask is applied again after tanh. LayerNorm's affine
+    bias would otherwise revive the masked units, and the next layer would
+    read them through weights that the freeze does not protect.
     """
 
     num_tasks: int
@@ -402,6 +405,7 @@ class WaveActor(nn.Module):
         ln_bias = self.param("ln_bias", nn.initializers.zeros, (self.num_tasks, WIDTH))
         x = x * ln_scale[task] + ln_bias[task]
         x = nn.tanh(x)
+        x = x * mask[:, 0, :]
         x = dense("h1", x, ov_k1, ov_b1, beta[:, 1], WIDTH)
         x = nn.leaky_relu(x * mask[:, 1, :], negative_slope=0.2)
         x = dense("h2", x, ov_k2, ov_b2, beta[:, 2], WIDTH)

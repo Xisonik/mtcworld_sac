@@ -12,8 +12,10 @@ actor updates add the mean reverse KL toward those labels.
 
 The actor head stays one linear layer. The critic shares the first 256
 layer and then gives every task its own three hidden layers plus a scalar.
-PopArt keeps a mean and a scale per task, normalizes the critic backup, and
-rescales both critics' last layers so the unnormalized value does not jump.
+PopArt keeps a mean and a scale per task and normalizes the critic
+backup. The actor reads the unnormalized value, on the same scale as the
+reward and the temperature. After the Adam step, both the online critics
+and the targets have their last layers rescaled so that value does not jump.
 """
 
 from __future__ import annotations
@@ -281,8 +283,9 @@ class RecallSAC(SAC):
                 pi, logp = sample(actor_params, obs, key)
                 q1 = self.critic.apply(params.critic1, obs, pi)
                 q2 = self.critic.apply(params.critic2, obs, pi)
+                q = unnormalize(jnp.minimum(q1, q2), obs[:, OBS_BODY:], popart)
                 alpha = jax.lax.stop_gradient(jnp.exp(alpha_of(obs, params.log_alpha)))
-                return jnp.mean(alpha * logp - jnp.minimum(q1, q2)), logp
+                return jnp.mean(alpha * logp - q), logp
 
             current_loss, logp = sac_term(current["obs"], rng_pi)
             history_loss, _hist_logp = sac_term(history["obs"], rng_pi_h)
@@ -368,13 +371,19 @@ class RecallSAC(SAC):
             None,
             None,
         )
+        # Step in the normalization the loss was computed in, then move both
+        # the online critics and the targets onto the new PopArt scale.
+        updates, opt_state = self.tx.update(grads, opt_state, params)
+        params = optax.apply_updates(params, updates)
         new_popart = update_popart(popart, raw_return, raw_one_hot)
         params = params._replace(
             critic1=_rescale_last_layer(params.critic1, popart, new_popart),
             critic2=_rescale_last_layer(params.critic2, popart, new_popart),
         )
-        updates, opt_state = self.tx.update(grads, opt_state, params)
-        params = optax.apply_updates(params, updates)
+        targets = Targets(
+            critic1=_rescale_last_layer(targets.critic1, popart, new_popart),
+            critic2=_rescale_last_layer(targets.critic2, popart, new_popart),
+        )
 
         def blend(target, online):
             return jax.tree.map(
