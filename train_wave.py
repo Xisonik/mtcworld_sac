@@ -167,20 +167,6 @@ def train(args: argparse.Namespace) -> None:
     updater = make_wave_updater(agent, args.batch_size)
     distill = make_distill_updater(agent, args.batch_size)
 
-    eval_envs: dict[str, object] = {}
-    eval_fns: dict[int, object] = {}
-
-    def eval_fn(name: str, task_idx: int):
-        if task_idx not in eval_fns:
-            if name not in eval_envs:
-                print(f"loading {name}", flush=True)
-                eval_envs[name] = make_env(name, args.eval_episodes)
-            _initial, _collect, evaluate = make_task_fns(
-                agent, eval_envs[name], task_idx, args.eval_episodes, args.eval_episodes
-            )
-            eval_fns[task_idx] = evaluate
-        return eval_fns[task_idx]
-
     metrics_path = log_dir / "metrics.json"
     matrix: list[list[float]] = []
     betas: list[list[float]] = []
@@ -335,24 +321,28 @@ def train(args: argparse.Namespace) -> None:
         _release_gpu({})
         _save_replay(_replay_path(log_dir), buf)
         _save_pack(_pack_path(log_dir), pack)
+        weights_path = log_dir / f"task_{task_idx}.msgpack"
+        _save_params(weights_path, params, targets)
 
         print(f"task {task_idx} {name}: eval", flush=True)
         row = []
         carry = ActorCarry(params.actor, pack)
         for eval_idx, eval_name in enumerate(tasks):
-            evaluate = eval_fn(eval_name, eval_idx)
+            print(f"loading {eval_name}", flush=True)
+            one_env = make_env(eval_name, args.eval_episodes)
+            _initial, _collect, evaluate = make_task_fns(
+                agent, one_env, eval_idx, args.eval_episodes, args.eval_episodes
+            )
             rng, eval_rng = jax.random.split(rng)
             success, _mean_return = evaluate(carry, eval_rng, False)
             row.append(_block_scalar(success))
             print(f"  {eval_idx} {eval_name} success {row[-1]:.3f}", flush=True)
-        eval_fns.clear()
-        _release_gpu(eval_envs)
+            del _initial, _collect, evaluate, one_env
+            _release_gpu({})
         matrix.append(row)
         betas.append(beta_row)
         history["matrix"] = matrix
         history["betas"] = betas
-        weights_path = log_dir / f"task_{task_idx}.msgpack"
-        _save_params(weights_path, params, targets)
         (log_dir / "metrics.json").write_text(json.dumps(history, indent=2))
         _update_experiment(
             experiment_id,
