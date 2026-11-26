@@ -1,0 +1,33 @@
+{
+  "created": "2026-11-26T13:18:00+03:00",
+  "runs": [
+    {
+      "name": "recall CW10 seed 0 fixed",
+      "algorithm": "recall",
+      "tasks": "CW10",
+      "seed": 0,
+      "comment": "fixed",
+      "argv": [
+        "train_recall.py",
+        "--seed", "0",
+        "--tasks", "CW10",
+        "--log-dir", "runs/cw10_recall_fixed",
+        "--comment", "fixed"
+      ]
+    },
+    {
+      "name": "wave CW10 seed 0 fixed",
+      "algorithm": "wave",
+      "tasks": "CW10",
+      "seed": 0,
+      "comment": "fixed",
+      "argv": [
+        "train_wave.py",
+        "--seed", "0",
+        "--tasks", "CW10",
+        "--log-dir", "runs/cw10_wave_fixed",
+        "--comment", "fixed"
+      ]
+    }
+  ]
+}
