@@ -1,0 +1,20 @@
+---
+description: Start requested experiments in tmux session mjw, window 0
+alwaysApply: true
+---
+
+# Launch experiments
+
+When the user asks to launch an experiment, a grid, or a queue, start it in tmux session `mjw`, window 0, pane 0.
+
+Pane 0 is the shell in `/home/xiso/mtcworld_sac`. The user watches it with `tmux attach -t mjw`. Do not type into the btop pane.
+
+Do not start `scripts/run_queue.py` or a trainer in an agent background shell.
+
+After the queue file is written, and no queue or trainer is already running, send the command to that pane:
+
+```bash
+tmux send-keys -t mjw:0.0 '/home/xiso/miniconda3/envs/mujoco_env/bin/python scripts/run_queue.py queues/run_YYYYMMDD_HHMMSS.json' Enter
+```
+
+If pane 0 is not at a shell prompt, stop and say so. Then read the pane and confirm the queue started there.
