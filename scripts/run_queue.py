@@ -21,7 +21,7 @@ from zoneinfo import ZoneInfo
 REPO = Path(__file__).resolve().parents[1]
 SHOW = Path("/home/xiso/.cursor/skills/show-mtcworld-metrics/scripts/show_metrics.py")
 LOCK = REPO / "queues" / ".run_queue.lock"
-ALGORITHMS = {"finetune", "packnet", "rnd", "clonex", "recall", "wave"}
+ALGORITHMS = {"finetune", "packnet", "rnd", "clonex", "recall", "wave", "reg"}
 SEQUENCES = {"CW10", "CW20", "CW30", "CW40", "CW50"}
 MOSCOW = ZoneInfo("Europe/Moscow")
 

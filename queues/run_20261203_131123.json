@@ -1,0 +1,141 @@
+{
+  "created": "2026-12-03T13:11:23+03:00",
+  "runs": [
+    {
+      "name": "l2 CW10 seed 0",
+      "algorithm": "reg",
+      "tasks": "CW10",
+      "seed": 0,
+      "comment": "reg:l2.",
+      "argv": ["train_reg.py", "--seed", "0", "--tasks", "CW10", "--regularizer", "l2", "--log-dir", "runs/cw10_reg_l2_seed0", "--comment", "reg:l2."]
+    },
+    {
+      "name": "ewc CW10 seed 0",
+      "algorithm": "reg",
+      "tasks": "CW10",
+      "seed": 0,
+      "comment": "reg:ewc.",
+      "argv": ["train_reg.py", "--seed", "0", "--tasks", "CW10", "--regularizer", "ewc", "--log-dir", "runs/cw10_reg_ewc_seed0", "--comment", "reg:ewc."]
+    },
+    {
+      "name": "mas CW10 seed 0",
+      "algorithm": "reg",
+      "tasks": "CW10",
+      "seed": 0,
+      "comment": "reg:mas.",
+      "argv": ["train_reg.py", "--seed", "0", "--tasks", "CW10", "--regularizer", "mas", "--log-dir", "runs/cw10_reg_mas_seed0", "--comment", "reg:mas."]
+    },
+    {
+      "name": "vcl CW10 seed 0",
+      "algorithm": "reg",
+      "tasks": "CW10",
+      "seed": 0,
+      "comment": "reg:vcl.",
+      "argv": ["train_reg.py", "--seed", "0", "--tasks", "CW10", "--regularizer", "vcl", "--log-dir", "runs/cw10_reg_vcl_seed0", "--comment", "reg:vcl."]
+    },
+    {
+      "name": "online-ewc CW10 seed 0",
+      "algorithm": "reg",
+      "tasks": "CW10",
+      "seed": 0,
+      "comment": "reg:online-ewc.",
+      "argv": ["train_reg.py", "--seed", "0", "--tasks", "CW10", "--regularizer", "online-ewc", "--log-dir", "runs/cw10_reg_online-ewc_seed0", "--comment", "reg:online-ewc."]
+    },
+    {
+      "name": "si CW10 seed 0",
+      "algorithm": "reg",
+      "tasks": "CW10",
+      "seed": 0,
+      "comment": "reg:si.",
+      "argv": ["train_reg.py", "--seed", "0", "--tasks", "CW10", "--regularizer", "si", "--log-dir", "runs/cw10_reg_si_seed0", "--comment", "reg:si."]
+    },
+    {
+      "name": "l2-init CW10 seed 0",
+      "algorithm": "reg",
+      "tasks": "CW10",
+      "seed": 0,
+      "comment": "reg:l2-init.",
+      "argv": ["train_reg.py", "--seed", "0", "--tasks", "CW10", "--regularizer", "l2-init", "--log-dir", "runs/cw10_reg_l2-init_seed0", "--comment", "reg:l2-init."]
+    },
+    {
+      "name": "weight-decay CW10 seed 0",
+      "algorithm": "reg",
+      "tasks": "CW10",
+      "seed": 0,
+      "comment": "reg:weight-decay.",
+      "argv": ["train_reg.py", "--seed", "0", "--tasks", "CW10", "--regularizer", "weight-decay", "--log-dir", "runs/cw10_reg_weight-decay_seed0", "--comment", "reg:weight-decay."]
+    },
+    {
+      "name": "bc CW10 seed 0",
+      "algorithm": "reg",
+      "tasks": "CW10",
+      "seed": 0,
+      "comment": "reg:bc.",
+      "argv": ["train_reg.py", "--seed", "0", "--tasks", "CW10", "--regularizer", "bc", "--log-dir", "runs/cw10_reg_bc_seed0", "--comment", "reg:bc."]
+    },
+    {
+      "name": "policy-kl CW10 seed 0",
+      "algorithm": "reg",
+      "tasks": "CW10",
+      "seed": 0,
+      "comment": "reg:policy-kl.",
+      "argv": ["train_reg.py", "--seed", "0", "--tasks", "CW10", "--regularizer", "policy-kl", "--log-dir", "runs/cw10_reg_policy-kl_seed0", "--comment", "reg:policy-kl."]
+    },
+    {
+      "name": "value-clone CW10 seed 0",
+      "algorithm": "reg",
+      "tasks": "CW10",
+      "seed": 0,
+      "comment": "reg:value-clone.",
+      "argv": ["train_reg.py", "--seed", "0", "--tasks", "CW10", "--regularizer", "value-clone", "--log-dir", "runs/cw10_reg_value-clone_seed0", "--comment", "reg:value-clone."]
+    },
+    {
+      "name": "feature-distill CW10 seed 0",
+      "algorithm": "reg",
+      "tasks": "CW10",
+      "seed": 0,
+      "comment": "reg:feature-distill.",
+      "argv": ["train_reg.py", "--seed", "0", "--tasks", "CW10", "--regularizer", "feature-distill", "--log-dir", "runs/cw10_reg_feature-distill_seed0", "--comment", "reg:feature-distill."]
+    },
+    {
+      "name": "feature-replay CW10 seed 0",
+      "algorithm": "reg",
+      "tasks": "CW10",
+      "seed": 0,
+      "comment": "reg:feature-replay.",
+      "argv": ["train_reg.py", "--seed", "0", "--tasks", "CW10", "--regularizer", "feature-replay", "--log-dir", "runs/cw10_reg_feature-replay_seed0", "--comment", "reg:feature-replay."]
+    },
+    {
+      "name": "parseval CW10 seed 0",
+      "algorithm": "reg",
+      "tasks": "CW10",
+      "seed": 0,
+      "comment": "reg:parseval.",
+      "argv": ["train_reg.py", "--seed", "0", "--tasks", "CW10", "--regularizer", "parseval", "--log-dir", "runs/cw10_reg_parseval_seed0", "--comment", "reg:parseval."]
+    },
+    {
+      "name": "dyn-isometry CW10 seed 0",
+      "algorithm": "reg",
+      "tasks": "CW10",
+      "seed": 0,
+      "comment": "reg:dyn-isometry.",
+      "argv": ["train_reg.py", "--seed", "0", "--tasks", "CW10", "--regularizer", "dyn-isometry", "--log-dir", "runs/cw10_reg_dyn-isometry_seed0", "--comment", "reg:dyn-isometry."]
+    },
+    {
+      "name": "policy-churn CW10 seed 0",
+      "algorithm": "reg",
+      "tasks": "CW10",
+      "seed": 0,
+      "comment": "reg:policy-churn.",
+      "argv": ["train_reg.py", "--seed", "0", "--tasks", "CW10", "--regularizer", "policy-churn", "--log-dir", "runs/cw10_reg_policy-churn_seed0", "--comment", "reg:policy-churn."]
+    },
+    {
+      "name": "value-churn CW10 seed 0",
+      "algorithm": "reg",
+      "tasks": "CW10",
+      "seed": 0,
+      "comment": "reg:value-churn.",
+      "argv": ["train_reg.py", "--seed", "0", "--tasks", "CW10", "--regularizer", "value-churn", "--log-dir", "runs/cw10_reg_value-churn_seed0", "--comment", "reg:value-churn."]
+    }
+  ]
+}
