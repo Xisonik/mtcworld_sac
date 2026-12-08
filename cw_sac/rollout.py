@@ -73,6 +73,7 @@ def make_task_fns(agent: SAC, env, task_idx: int, num_envs: int, num_eval: int):
                 "next_obs": _one_hot(nxt.obs, task_idx, num_tasks),
                 "reward": nxt.reward.astype(jnp.float32),
                 "done": nxt.terminated.astype(jnp.float32),
+                "success": (nxt.metrics["success"] >= 1.0).astype(jnp.float32),
             }
 
             succ_sum, ret_sum, count, rew_sum = sums

@@ -80,8 +80,16 @@ def child_env() -> dict[str, str]:
     return env
 
 
-def run_one(run: dict, log, env: dict[str, str]) -> dict:
+def publish(text: str) -> None:
+    (REPO / "queues" / "status.txt").write_text(text + "\n")
+
+
+def run_one(run: dict, log, env: dict[str, str], index: int, total: int) -> dict:
     argv = [sys.executable, *run["argv"]]
+    env = dict(env)
+    env["MTW_QUEUE_INDEX"] = str(index)
+    env["MTW_QUEUE_TOTAL"] = str(total)
+    publish(f"{index}/{total}  {run['name']}  |  старт")
     started = now()
     stamp = time.monotonic()
     banner = f"\n===== {started}  {run['name']} =====\n$ {' '.join(argv)}\n"
@@ -162,8 +170,8 @@ def main() -> None:
     try:
         with log_path.open("w", encoding="utf-8") as log:
             env = child_env()
-            for run in runs:
-                results.append(run_one(run, log, env))
+            for index, run in enumerate(runs, start=1):
+                results.append(run_one(run, log, env, index, len(runs)))
                 result_path.write_text(
                     json.dumps({"queue": str(path), "results": results}, indent=2, ensure_ascii=False) + "\n"
                 )

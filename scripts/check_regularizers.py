@@ -11,7 +11,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from cw_sac import buffer as replay
-from cw_sac.agent import OBS_BODY, _choose_head
+from cw_sac.agent import OBS_BODY, _choose_head, _gaussian_logprob
 from cw_sac.regularize import REGULARIZERS, mlp_hidden, make_agent
 
 
@@ -230,6 +230,27 @@ def check_formulas() -> None:
     if at_second < 1.0:
         raise SystemExit(f"EWC collapsed to a single anchor, penalty at the latest anchor is {at_second}")
 
+    one_obs = jnp.repeat(batch["obs"][:1], 4, axis=0)
+    fisher_a, _c1, _c2 = ewc._estimate(params, one_obs, jnp.zeros((4, 4)))
+    fisher_b, _c1, _c2 = ewc._estimate(params, one_obs, jnp.full((4, 4), 0.9))
+    if _tree_norm(jax.tree.map(lambda a, b: a - b, fisher_a, fisher_b)) > 1e-6:
+        raise SystemExit("EWC Fisher depends on the replay action")
+    mu1, log_std1 = ewc.actor.apply(params.actor, batch["obs"][:1])
+    draws = mu1 + jnp.exp(log_std1) * jax.random.normal(jax.random.PRNGKey(11), (4096, 4))
+
+    def score_sq(raw):
+        def logp(actor):
+            m, ls = ewc.actor.apply(actor, batch["obs"][:1])
+            return _gaussian_logprob(raw[None], m, ls)[0]
+
+        return jax.tree.map(jnp.square, jax.grad(logp)(params.actor))
+
+    sampled = jax.tree.map(lambda leaf: jnp.mean(leaf, axis=0), jax.lax.map(score_sq, draws, batch_size=256))
+    exact_sum = sum(float(jnp.sum(leaf)) for leaf in jax.tree.leaves(fisher_a))
+    sampled_sum = sum(float(jnp.sum(leaf)) for leaf in jax.tree.leaves(sampled))
+    if abs(exact_sum - sampled_sum) > 0.15 * max(exact_sum, 1e-6):
+        raise SystemExit(f"EWC Fisher {exact_sum} does not match sampled scores {sampled_sum}")
+
     si = make_agent("si", num_tasks, coef=1.0, per_task=4, stat_batch=4, stat_chunk=4, si_xi=0.1)
     si_pack = si.initial_pack(params)
     start = jax.tree.map(lambda leaf: leaf - 1.0, params.actor)
@@ -249,6 +270,15 @@ def check_formulas() -> None:
     got_imp = float(jax.tree.leaves(folded.imp_actor)[0].reshape(-1)[0])
     if abs(got_imp - (1.0 / 1.1)) > 1e-4:
         raise SystemExit(f"SI importance {got_imp} is not ω/(Δ^2+ξ) = {1/1.1}")
+    negative = si._fold_si(
+        params, si_pack._replace(si_actor=jax.tree.map(lambda leaf: -jnp.ones_like(leaf), params.actor))
+    )
+    lowest = min(float(jnp.min(leaf)) for leaf in jax.tree.leaves(negative.imp_actor))
+    if lowest < 0.0:
+        raise SystemExit(f"SI importance went negative: {lowest}")
+    for free in ("l2", "si"):
+        if make_agent(free, num_tasks, per_task=4, stat_batch=4, stat_chunk=4).regularize_critic:
+            raise SystemExit(f"{free} regularizes the critic by default")
 
     vcl = make_agent("vcl", num_tasks, coef=1.0, per_task=4, stat_batch=4, stat_chunk=4)
     vcl_pack = vcl.initial_pack(params)._replace(
@@ -297,12 +327,14 @@ def check_formulas() -> None:
     rows = _batch(jax.random.PRNGKey(9), num_tasks, 20)
     rows["obs"] = jnp.arange(20, dtype=jnp.float32)[:, None] * jnp.ones((1, OBS_BODY + num_tasks))
     buf = replay.insert(buf, rows)
-    train, ref = sample_train_and_ref(buf, jax.random.PRNGKey(1), 4)
+    train, ref = sample_train_and_ref(buf, jax.random.PRNGKey(1), 4, disjoint=True)
     train_ids = set(np.asarray(train["obs"][:, 0]).tolist())
     ref_ids = set(np.asarray(ref["obs"][:, 0]).tolist())
     if len(train_ids) != 4 or len(ref_ids) != 4 or train_ids & ref_ids:
         raise SystemExit(f"train and reference batches overlap: {sorted(train_ids)} {sorted(ref_ids)}")
-    jit_train, jit_ref = jax.jit(lambda b, k: sample_train_and_ref(b, k, 4))(buf, jax.random.PRNGKey(2))
+    jit_train, jit_ref = jax.jit(lambda b, k: sample_train_and_ref(b, k, 4, disjoint=True))(
+        buf, jax.random.PRNGKey(2)
+    )
     jit_train_ids = set(np.asarray(jit_train["obs"][:, 0]).tolist())
     jit_ref_ids = set(np.asarray(jit_ref["obs"][:, 0]).tolist())
     if len(jit_train_ids) != 4 or jit_train_ids & jit_ref_ids:
@@ -330,6 +362,42 @@ def check_formulas() -> None:
         expect = _ring_value((physical - 4) % 32)
         if abs(prev_v - expect) > 1e-4:
             raise SystemExit(f"feature replay pair {action_v} -> {prev_v}, expected {expect}")
+
+    pc = make_agent("policy-churn", num_tasks, per_task=4, stat_batch=4, stat_chunk=4)
+    pc_pack = pc.initial_pack(params)
+    at_rest = float(pc.actor_penalty(params.actor, params, _targets, batch, batch, pc_pack, rng, rng, task))
+    if abs(at_rest) > 1e-12:
+        raise SystemExit(f"policy churn is {at_rest} when the network has not moved")
+    mu_bias = params.actor["params"]["Dense_0"]["bias"]
+    shifted = _assign(params.actor, ("params", "Dense_0", "bias"), mu_bias + 0.5)
+    moved = float(pc.actor_penalty(shifted, params, _targets, batch, batch, pc_pack, rng, rng, task))
+    mu_now, _ls_now = pc.actor.apply(shifted, batch["obs"])
+    mu_before, _ls_before = pc.actor.apply(params.actor, batch["obs"])
+    expect = float(pc.coef) * 0.5 * float(jnp.mean(jnp.sum(jnp.square(mu_now - mu_before), axis=-1)))
+    if abs(moved - expect) > 1e-6 * max(1.0, abs(expect)):
+        raise SystemExit(f"policy churn {moved} is not beta/2 ||d mu||^2 = {expect}")
+    from cw_sac.agent import Critics as _Critics
+
+    vch = make_agent("value-churn", num_tasks, coef=1.0, per_task=4, stat_batch=4, stat_chunk=4)
+    q_bias = params.critic1["params"]["Dense_0"]["bias"]
+    shifted_q = _assign(params.critic1, ("params", "Dense_0", "bias"), q_bias + 2.0)
+    vch_pack = vch.initial_pack(params)
+    vch_pen = float(
+        vch.critic_penalty(
+            _Critics(shifted_q, params.critic2), params, _targets, batch, batch, vch_pack, rng, rng, task
+        )
+    )
+    q_now = vch.critic.apply(shifted_q, batch["obs"], batch["action"])
+    q_before = vch.critic.apply(params.critic1, batch["obs"], batch["action"])
+    expect_q = 0.5 * float(jnp.mean(jnp.square(q_now - q_before)))
+    if abs(vch_pen - expect_q) > 1e-4:
+        raise SystemExit(f"value churn {vch_pen} is not 1/2 mean (dQ)^2 = {expect_q}")
+    after_step = vch.update(
+        params, _targets, vch.reset_optimizer(params), batch, rng, task, vch_pack, batch
+    )
+    kept = after_step[3].prev_critic1["params"]["Dense_0"]["bias"]
+    if not np.allclose(np.asarray(kept), np.asarray(q_bias)):
+        raise SystemExit("churn did not keep the pre-step network as its target")
 
     vc = make_agent("value-clone", num_tasks, coef=1.0, per_task=4, stat_batch=4, stat_chunk=4)
     vc_pack = vc.initial_pack(params)

@@ -294,6 +294,9 @@ class RegPack(NamedTuple):
     vcl_m: dict
     vcl_v: dict
     vcl_step: jax.Array
+    prev_actor: dict
+    prev_critic1: dict
+    prev_critic2: dict
 
 
 class RegularizedSAC(SAC):
@@ -312,6 +315,7 @@ class RegularizedSAC(SAC):
     pair_actions = False
     decoupled_decay = False
     decoupled_iso = False
+    track_previous = False
     parseval_scale = 1.0
     fr_gamma = 1.0
     fr_delta = 0.5
@@ -322,7 +326,7 @@ class RegularizedSAC(SAC):
         *,
         coef: float,
         per_task: int = 1024,
-        stat_batch: int = 256,
+        stat_batch: int = 2560,
         stat_chunk: int = 32,
         si_xi: float = 0.1,
         **sac_kwargs,
@@ -407,6 +411,9 @@ class RegularizedSAC(SAC):
             vcl_m=params.actor,
             vcl_v=params.actor,
             vcl_step=jnp.int32(0),
+            prev_actor=params.actor,
+            prev_critic1=params.critic1,
+            prev_critic2=params.critic2,
         )
 
     def _alpha(self, log_alpha, obs):
@@ -488,9 +495,12 @@ class RegularizedSAC(SAC):
         sac_grads = None
         if self.use_si:
             sac_actor = jax.grad(lambda actor: self._actor_sac(actor, before, batch, rng_pi)[0])(before.actor)
-            sac_box = jax.grad(
-                lambda box: self._critic_sac(box, before, targets, batch, rng_next)[0]
-            )(Critics(before.critic1, before.critic2))
+            if self.regularize_critic:
+                sac_box = jax.grad(
+                    lambda box: self._critic_sac(box, before, targets, batch, rng_next)[0]
+                )(Critics(before.critic1, before.critic2))
+            else:
+                sac_box = Critics(_zeros_like(before.critic1), _zeros_like(before.critic2))
             sac_grads = Params(
                 actor=sac_actor,
                 critic1=sac_box.critic1,
@@ -545,6 +555,12 @@ class RegularizedSAC(SAC):
             params = self._iso_step(before, params)
         if self.use_si:
             pack = self._accumulate_si(pack, sac_grads, before, params)
+        if self.track_previous:
+            pack = pack._replace(
+                prev_actor=before.actor,
+                prev_critic1=before.critic1,
+                prev_critic2=before.critic2,
+            )
 
         def blend(target, online):
             return jax.tree.map(
@@ -596,17 +612,16 @@ class RegularizedSAC(SAC):
         limit = jnp.maximum(pack.mem_size, jnp.int32(1))
         return jax.random.randint(rng, (n,), 0, limit)
 
-    def _reduce_grads(self, loss_one, params, obs, action, how: str):
+    def _reduce(self, contrib_one, params, obs, action):
+        """Batch mean of a per-sample, per-parameter contribution."""
         chunk = self.stat_chunk
         n_chunks = obs.shape[0] // chunk
         obs_c = obs[: n_chunks * chunk].reshape((n_chunks, chunk) + obs.shape[1:])
         act_c = action[: n_chunks * chunk].reshape((n_chunks, chunk) + action.shape[1:])
 
         def one_chunk(obs_b, act_b):
-            grads = jax.vmap(jax.grad(loss_one), in_axes=(None, 0, 0))(params, obs_b, act_b)
-            if how == "square":
-                return jax.tree.map(lambda g: jnp.sum(jnp.square(g), axis=0), grads)
-            return jax.tree.map(lambda g: jnp.sum(jnp.abs(g), axis=0), grads)
+            got = jax.vmap(contrib_one, in_axes=(None, 0, 0))(params, obs_b, act_b)
+            return jax.tree.map(lambda g: jnp.sum(g, axis=0), got)
 
         def body(acc, xs):
             got = one_chunk(xs[0], xs[1])
@@ -617,25 +632,61 @@ class RegularizedSAC(SAC):
         return jax.tree.map(lambda x: x / denom, total)
 
     def _estimate_importance(self, params: Params, obs, action):
-        how = "square" if self.estimate == "fisher" else "abs"
+        """Fisher or MAS importance on states from the finished task.
 
-        def actor_one(actor_params, obs_i, act_i):
-            if self.estimate == "fisher":
-                mu, log_std = self.actor.apply(actor_params, obs_i[None])
-                return squashed_logprob(mu, log_std, act_i[None])[0]
-            mu, _log_std = self.actor.apply(actor_params, obs_i[None])
-            return jnp.sum(jnp.square(mu))
+        The actor Fisher is the expectation of the squared score under the
+        actor's own diagonal Gaussian. For each action dimension that is
+        ``(d mu / d theta)^2 / sigma^2 + 2 (d log sigma / d theta)^2``. Tanh
+        does not change it: the squashing correction does not depend on the
+        parameters. Replay actions are not samples from this policy.
+        """
 
-        def critic_one(critic_params, obs_i, act_i):
-            q = self.critic.apply(critic_params, obs_i[None], act_i[None])[0]
-            if self.estimate == "fisher":
-                return q
-            return jnp.square(q)
+        def actor_fisher(actor_params, obs_i, act_i):
+            del act_i
 
-        actor = self._reduce_grads(actor_one, params.actor, obs, action, how)
+            def outputs(candidate):
+                mu, log_std = self.actor.apply(candidate, obs_i[None])
+                return mu[0], log_std[0]
+
+            _mu, log_std = outputs(actor_params)
+            jac_mu, jac_log_std = jax.jacrev(outputs)(actor_params)
+            inv_var = jnp.exp(jnp.float32(-2.0) * log_std)
+
+            def one(d_mu, d_log_std):
+                weight = inv_var.reshape((-1,) + (1,) * (d_mu.ndim - 1))
+                return jnp.sum(
+                    jnp.square(d_mu) * weight + jnp.float32(2.0) * jnp.square(d_log_std), axis=0
+                )
+
+            return jax.tree.map(one, jac_mu, jac_log_std)
+
+        def actor_mas(actor_params, obs_i, act_i):
+            del act_i
+
+            def norm(candidate):
+                mu, _log_std = self.actor.apply(candidate, obs_i[None])
+                return jnp.sum(jnp.square(mu))
+
+            return jax.tree.map(jnp.abs, jax.grad(norm)(actor_params))
+
+        def critic_fisher(critic_params, obs_i, act_i):
+            def value(candidate):
+                return self.critic.apply(candidate, obs_i[None], act_i[None])[0]
+
+            return jax.tree.map(jnp.square, jax.grad(value)(critic_params))
+
+        def critic_mas(critic_params, obs_i, act_i):
+            def norm(candidate):
+                return jnp.square(self.critic.apply(candidate, obs_i[None], act_i[None])[0])
+
+            return jax.tree.map(jnp.abs, jax.grad(norm)(critic_params))
+
+        fisher = self.estimate == "fisher"
+        actor = self._reduce(actor_fisher if fisher else actor_mas, params.actor, obs, action)
         if self.regularize_critic:
-            critic1 = self._reduce_grads(critic_one, params.critic1, obs, action, how)
-            critic2 = self._reduce_grads(critic_one, params.critic2, obs, action, how)
+            critic_one = critic_fisher if fisher else critic_mas
+            critic1 = self._reduce(critic_one, params.critic1, obs, action)
+            critic2 = self._reduce(critic_one, params.critic2, obs, action)
         else:
             critic1 = _zeros_like(params.critic1)
             critic2 = _zeros_like(params.critic2)
@@ -704,7 +755,9 @@ class RegularizedSAC(SAC):
 
         def one(omega, now, start, old):
             delta = now - start
-            return old + omega / (jnp.square(delta) + xi)
+            # A negative path integral would reward leaving the anchor. The
+            # importance is credit for lowering the loss, so the noisy part is cut.
+            return old + jnp.maximum(omega / (jnp.square(delta) + xi), jnp.float32(0.0))
 
         return pack._replace(
             imp_actor=jax.tree.map(one, pack.si_actor, params.actor, pack.si_start_actor, pack.imp_actor),
@@ -830,23 +883,23 @@ class L2Previous(_Quadratic):
     """``Σ (θ - θ*)^2`` on the trunk, finished heads, and temperature.
 
     The head that is training now is left out, so a new task can move it.
-    Critic parameters are included. ``regularize_critic = False`` keeps the
-    actor-only variant from Continual World.
+    The critic stays free, as in Continual World. ``regularize_critic=True``
+    is the actor-and-critic variant.
     """
 
     name = "l2"
     imp_init = "ones"
     regularize_alpha = True
-    regularize_critic = True
     mask_heads = True
 
 
 class EWC(_Quadratic):
     """Per-task diagonal Fisher of ``log π(a|s)``, each with its own anchor.
 
-    ``R = 1/2 Σ_{j<k} Σ_i F_{j,i} (θ_i - θ*_{j,i})^2``. Fisher is the mean
-    squared gradient of the squashed policy log-density. Critic weights are
-    not part of that Fisher.
+    ``R = 1/2 Σ_{j<k} Σ_i F_{j,i} (θ_i - θ*_{j,i})^2``. Fisher is the
+    expectation of the squared score under the actor's own Gaussian, in closed
+    form. Replay actions are not the policy, so they are not used. Critic
+    weights are not part of that Fisher.
     """
 
     name = "ewc"
@@ -1063,12 +1116,12 @@ class SI(_Quadratic):
     """Path-integral importance from the SAC gradient, not the regularized gradient.
 
     ``ω ← ω - g_task Δθ`` on every update, then
-    ``Ω ← Ω + ω / ((θ* - θ_start)^2 + ξ)``.
+    ``Ω ← Ω + max(ω / ((θ* - θ_start)^2 + ξ), 0)``. The critic is free unless
+    ``regularize_critic=True``.
     """
 
     name = "si"
     use_si = True
-    regularize_critic = True
 
 
 class L2Init(RegularizedSAC):
@@ -1239,31 +1292,30 @@ class DynIsometry(RegularizedSAC):
 
 
 class PolicyChurn(RegularizedSAC):
-    """Squared change of pre-tanh ``μ`` on a reference batch after one SGD step.
+    """Squared change of pre-tanh mu since the previous update, on a reference batch.
 
-    ``λ = β EMA(|L_actor|) / (EMA(|R|) + ε)`` with ``β`` the coefficient.
-    The reference batch is not the training batch and not the previous task.
+    CHAIN uses the network before the last step as a constant target, because
+    the post-update weights are not available while the loss is formed.
+    ``lambda = beta EMA(|L_actor|) / (EMA(|R|) + eps)``. For SAC the paper's
+    target relative scale beta is 5e-5.
     """
 
     name = "policy-churn"
+    track_previous = True
+
+    def _churn(self, actor_params, previous, obs):
+        mu_now, _log_std = self.actor.apply(actor_params, obs)
+        mu_before, _log_std_before = self.actor.apply(previous, obs)
+        diff = mu_now - jax.lax.stop_gradient(mu_before)
+        return jnp.float32(0.5) * jnp.mean(jnp.sum(jnp.square(diff), axis=-1))
+
+    def _lam(self, pack: RegPack):
+        return jnp.float32(self.coef) * pack.ema_loss / (pack.ema_churn + jnp.float32(1e-8))
 
     def actor_penalty(self, actor_params, params, targets, batch, ref, pack, rng_pi, rng_aux, task_idx):
-        del targets, rng_aux, task_idx
-
-        def sac_only(actor_step):
-            loss, _logp = self._actor_sac(actor_step, params, batch, rng_pi)
-            return loss
-
-        grads = jax.grad(sac_only)(actor_params)
-        updated = jax.tree.map(lambda value, grad: value - jnp.float32(self.lr) * grad, actor_params, grads)
-        frozen = jax.lax.stop_gradient(actor_params)
-        mu_b, _ls_b = self.actor.apply(frozen, ref["obs"])
-        mu_a, _ls_a = self.actor.apply(updated, ref["obs"])
-        raw = jnp.float32(0.5) * jnp.mean(jnp.sum(jnp.square(mu_a - jax.lax.stop_gradient(mu_b)), axis=-1))
-        lam = jax.lax.stop_gradient(
-            jnp.float32(self.coef) * pack.ema_loss / (pack.ema_churn + jnp.float32(1e-8))
-        )
-        return lam * raw
+        del params, targets, batch, rng_pi, rng_aux, task_idx
+        raw = self._churn(actor_params, pack.prev_actor, ref["obs"])
+        return jax.lax.stop_gradient(self._lam(pack)) * raw
 
     def update(
         self,
@@ -1276,11 +1328,10 @@ class PolicyChurn(RegularizedSAC):
         pack: RegPack,
         ref: dict,
     ):
+        raw = self._churn(params.actor, pack.prev_actor, ref["obs"])
         params, targets, opt_state, pack, metrics = RegularizedSAC.update(
             self, params, targets, opt_state, batch, rng, task_idx, pack, ref
         )
-        lam = jnp.float32(self.coef) * pack.ema_loss / (pack.ema_churn + jnp.float32(1e-8))
-        raw = metrics["bc_loss"] / jnp.maximum(lam, jnp.float32(1e-8))
         decay = jnp.float32(0.99)
         pack = pack._replace(
             ema_loss=decay * pack.ema_loss + (jnp.float32(1.0) - decay) * jnp.abs(metrics["pi_loss"]),
@@ -1290,32 +1341,26 @@ class PolicyChurn(RegularizedSAC):
 
 
 class ValueChurn(RegularizedSAC):
-    """Squared change of each critic on a reference batch after one SGD step.
+    """Squared change of each critic since the previous update, on a reference batch.
 
-    ``R = 1/2 E[(Q1_after - Q1_before)^2] + 1/2 E[(Q2_after - Q2_before)^2]``.
-    ``Q_before`` is detached. The comparison is this update, not the previous task.
+    CHAIN equation 5: ``R = 1/2 E[(Q_t - Q_{t-1})^2]`` for each critic. The
+    previous network is a constant. The comparison is the last update, not the
+    previous task.
     """
 
     name = "value-churn"
+    track_previous = True
 
     def critic_penalty(self, box, params, targets, batch, ref, pack, rng_next, rng_aux, task_idx):
-        del rng_aux, task_idx, pack
+        del params, targets, batch, rng_next, rng_aux, task_idx
 
-        def sac_only(step):
-            loss, _q1, _q2 = self._critic_sac(step, params, targets, batch, rng_next)
-            return loss
-
-        grads = jax.grad(sac_only)(box)
-        updated = jax.tree.map(lambda value, grad: value - jnp.float32(self.lr) * grad, box, grads)
-        frozen = jax.lax.stop_gradient(box)
-
-        def one(before_params, after_params):
-            q_b = self.critic.apply(before_params, ref["obs"], ref["action"])
-            q_a = self.critic.apply(after_params, ref["obs"], ref["action"])
-            return jnp.mean(jnp.square(q_a - jax.lax.stop_gradient(q_b)))
+        def one(now, previous):
+            q_now = self.critic.apply(now, ref["obs"], ref["action"])
+            q_before = self.critic.apply(previous, ref["obs"], ref["action"])
+            return jnp.mean(jnp.square(q_now - jax.lax.stop_gradient(q_before)))
 
         raw = jnp.float32(0.5) * (
-            one(frozen.critic1, updated.critic1) + one(frozen.critic2, updated.critic2)
+            one(box.critic1, pack.prev_critic1) + one(box.critic2, pack.prev_critic2)
         )
         return jnp.float32(self.coef) * raw
 
@@ -1327,6 +1372,7 @@ class ValueChurn(RegularizedSAC):
 # that gradient is about 10 at initialization, so λ = 1e-4 adds about 0.001
 # to the SAC gradient. Isometry is its own step: ||∇R|| is about 160 and
 # λ = 1e-3 makes η λ ||∇R|| about 1.6e-4.
+# Policy churn's coefficient is CHAIN's SAC target relative loss, 5e-5.
 DEFAULT_COEF = {
     "l2": 1e5,
     "ewc": 1e4,
@@ -1343,7 +1389,7 @@ DEFAULT_COEF = {
     "feature-replay": 1.0,
     "parseval": 1e-4,
     "dyn-isometry": 1e-3,
-    "policy-churn": 1.0,
+    "policy-churn": 5e-5,
     "value-churn": 1.0,
 }
 
@@ -1414,30 +1460,45 @@ def _sample_without_replacement(key, n, count: int):
     return chosen
 
 
-def sample_train_and_ref(buf: dict, rng: jax.Array, batch_size: int):
-    """Two batches. They are disjoint whenever the buffer holds both of them."""
+def _sample_pair(key, size, batch_size: int):
+    """Two batches drawn independently. Compiles as a pair of integer draws."""
+    k1, k2 = jax.random.split(key)
+    high = jnp.maximum(size, jnp.int32(1))
+    return (
+        jax.random.randint(k1, (batch_size,), 0, high),
+        jax.random.randint(k2, (batch_size,), 0, high),
+    )
+
+
+def sample_train_and_ref(buf: dict, rng: jax.Array, batch_size: int, *, disjoint: bool = False):
+    """Two batches.
+
+    ``disjoint=True`` keeps them from sharing rows when the buffer is large
+    enough. That path is a sequential draw, so only the churn penalties use it.
+    Every other method takes two plain draws, which compile with the SAC step.
+    """
     rng, key = jax.random.split(rng)
     size = buf["size"]
-    need = batch_size * 2
+    if disjoint:
+        need = batch_size * 2
 
-    def disjoint(k):
-        choice = _sample_without_replacement(k, size, need)
-        return choice[:batch_size], choice[batch_size:]
+        def apart(k):
+            choice = _sample_without_replacement(k, size, need)
+            return choice[:batch_size], choice[batch_size:]
 
-    def overlap(k):
-        k1, k2 = jax.random.split(k)
-        high = jnp.maximum(size, jnp.int32(1))
-        return (
-            jax.random.randint(k1, (batch_size,), 0, high),
-            jax.random.randint(k2, (batch_size,), 0, high),
-        )
+        def overlap(k):
+            return _sample_pair(k, size, batch_size)
 
-    train_idx, ref_idx = jax.lax.cond(size >= jnp.int32(need), disjoint, overlap, key)
+        train_idx, ref_idx = jax.lax.cond(size >= jnp.int32(need), apart, overlap, key)
+    else:
+        train_idx, ref_idx = _sample_pair(key, size, batch_size)
     return _gather_batch(buf, train_idx), _gather_batch(buf, ref_idx)
 
 
 def make_reg_updater(agent: RegularizedSAC, batch_size: int):
     metric_keys = ("pi_loss", "q1_loss", "q2_loss", "alpha_loss", "bc_loss")
+    # A Python flag, so the sequential sampler is not traced into the other methods.
+    disjoint = agent.name in ("policy-churn", "value-churn")
 
     @jax.jit
     def run(params, targets, opt_state, buf, rng, n_updates, task_idx, pack):
@@ -1449,7 +1510,7 @@ def make_reg_updater(agent: RegularizedSAC, batch_size: int):
         def body(carry):
             i, params, targets, opt_state, rng, pack, _metrics = carry
             rng, sample_rng, update_rng = jax.random.split(rng, 3)
-            batch, ref = sample_train_and_ref(buf, sample_rng, batch_size)
+            batch, ref = sample_train_and_ref(buf, sample_rng, batch_size, disjoint=disjoint)
             params, targets, opt_state, pack, metrics = agent.update(
                 params, targets, opt_state, batch, update_rng, task_idx, pack, ref
             )

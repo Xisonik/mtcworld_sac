@@ -21,6 +21,7 @@ from pathlib import Path
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 from flax.serialization import from_bytes, to_bytes
 
 from MTCWorldMJX.cw_benchmarks import CW_EPISODE_HORIZON, CW_STEPS_PER_TASK, TASK_SEQS
@@ -83,6 +84,7 @@ def train(args: argparse.Namespace) -> None:
         coef=args.reg_coef,
         per_task=args.reg_samples,
         num_envs=args.num_envs,
+        regularize_critic=True if args.regularize_critic else None,
         lr=args.lr,
         gamma=args.gamma,
         polyak=args.polyak,
@@ -136,6 +138,7 @@ def train(args: argparse.Namespace) -> None:
         "cl_method": "reg",
         "regularizer": args.regularizer,
         "reg_coef": args.reg_coef,
+        "regularize_critic": args.regularize_critic,
         "num_envs": args.num_envs,
         "steps_per_task": args.steps_per_task,
         "chunk_steps": args.chunk_steps,
@@ -168,6 +171,8 @@ def train(args: argparse.Namespace) -> None:
         last_log = 0
         wall = time.perf_counter()
         logged_steps = 0
+        success_run = 0
+        _publish_status(args, task_idx, num_tasks, name, task_steps)
 
         while task_steps < args.steps_per_task:
             state, rng, ep_ret, ep_succ, transitions, sums = collect(
@@ -186,6 +191,7 @@ def train(args: argparse.Namespace) -> None:
                 task_steps, task_steps + new_steps, args.update_after, args.update_every
             )
             task_steps += new_steps
+            _publish_status(args, task_idx, num_tasks, name, task_steps)
             metrics = None
             if n_updates:
                 params, targets, opt_state, rng, pack, metrics = updater(
@@ -202,7 +208,18 @@ def train(args: argparse.Namespace) -> None:
                 rng, reset_rng = jax.random.split(rng)
                 state, ep_ret, ep_succ = initial_state(reset_rng)
 
-            if task_steps - last_log >= args.log_every or task_steps >= args.steps_per_task:
+            solved = False
+            if args.solve_steps > 0:
+                success_run, peak = _success_streak(
+                    success_run, jax.device_get(transitions["success"])
+                )
+                solved = peak >= args.solve_steps
+
+            if (
+                task_steps - last_log >= args.log_every
+                or task_steps >= args.steps_per_task
+                or solved
+            ):
                 succ_sum, ret_sum, count, rew_sum = (_block_scalar(x) for x in sums)
                 elapsed = time.perf_counter() - wall
                 rate = (task_steps - logged_steps) / elapsed if elapsed > 0 else 0.0
@@ -228,10 +245,20 @@ def train(args: argparse.Namespace) -> None:
                     test_success,
                 )
                 message += f"  test_success {test_success:.3f}"
+                if solved:
+                    message += f"  success held {peak} steps"
                 print(message, flush=True)
                 last_log = task_steps
                 logged_steps = task_steps
                 wall = time.perf_counter()
+
+            if solved:
+                print(
+                    f"task {task_idx} {name}: success stayed at 100% for "
+                    f"{args.solve_steps} steps, leaving at {task_steps}",
+                    flush=True,
+                )
+                break
 
         done_steps += task_steps
         del state, ep_ret, ep_succ, transitions, sums, collect, initial_state, _evaluate, env
@@ -277,6 +304,36 @@ def train(args: argparse.Namespace) -> None:
     )
 
 
+def _publish_status(args, task_idx: int, num_tasks: int, task_name: str, task_steps: int) -> None:
+    """One line for the tmux status bar: method, task, and how far the queue is."""
+    total = int(os.environ.get("MTW_QUEUE_TOTAL", "1"))
+    index = int(os.environ.get("MTW_QUEUE_INDEX", "1"))
+    budget = max(int(args.steps_per_task), 1)
+    task_frac = min(1.0, task_steps / budget)
+    overall = ((index - 1) + (task_idx + task_frac) / num_tasks) / total
+    line = (
+        f"{index}/{total}  {args.regularizer}"
+        f"  |  задача {task_idx + 1}/{num_tasks} {task_name}"
+        f"  |  {task_frac * 100:.1f}%"
+        f"  |  всего {overall * 100:.2f}%"
+    )
+    Path("queues/status.txt").write_text(line + "\n")
+
+
+def _success_streak(streak: int, flags) -> tuple[int, int]:
+    """Continue a run of successes. Returns the run at the end and the peak."""
+    run = int(streak)
+    peak = run
+    for flag in np.asarray(flags).reshape(-1):
+        if float(flag) >= 1.0:
+            run += 1
+            if run > peak:
+                peak = run
+        else:
+            run = 0
+    return run, peak
+
+
 def _load_params_only(path: Path, params, targets):
     from train import _load_params
 
@@ -303,6 +360,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--num-envs", type=int, default=128)
     parser.add_argument("--num-tasks", type=int, default=None)
     parser.add_argument("--steps-per-task", type=_sci2int, default=CW_STEPS_PER_TASK)
+    parser.add_argument(
+        "--solve-steps",
+        type=int,
+        default=500,
+        help="Leave the task once every env step has succeeded for this many consecutive steps. 0 disables it.",
+    )
+    parser.add_argument(
+        "--regularize-critic",
+        action="store_true",
+        help="Also apply the weight penalty to the critics. Off by default, as in Continual World.",
+    )
     parser.add_argument("--chunk-steps", type=int, default=50)
     parser.add_argument("--start-steps", type=_sci2int, default=10_000)
     parser.add_argument("--update-after", type=_sci2int, default=1_000)
