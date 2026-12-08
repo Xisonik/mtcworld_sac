@@ -115,12 +115,277 @@ def check_one(name: str) -> None:
     print(f"{name:16} reg {reg:.6f}  pi {float(np.asarray(metrics['pi_loss'])):.3f}")
 
 
+def _assign(tree, keys, value):
+    """Return a new parameter tree with one leaf replaced.
+
+    ``FrozenDict.unfreeze`` shares the nested containers that Flax keeps inside
+    the frozen tree, so writing into that copy also changes the original.
+    """
+
+    def one(path, leaf):
+        names = tuple(getattr(part, "key", getattr(part, "name", None)) for part in path)
+        if names == tuple(keys):
+            return value
+        return leaf
+
+    return jax.tree.map_with_path(one, tree)
+
+
+def check_formulas() -> None:
+    """Catch the formula bugs that a finite loss does not catch."""
+    num_tasks = 2
+    agent = make_agent("l2", num_tasks, coef=1.0, per_task=4, stat_batch=4, stat_chunk=4)
+    rng = jax.random.PRNGKey(0)
+    params, _targets, _opt = agent.init(rng)
+    pack = agent.consolidate(params, _tiny_buf(num_tasks), agent.initial_pack(params), rng, 0)
+    batch = _batch(rng, num_tasks, 4)
+    task = jnp.int32(1)
+    base = agent.actor_penalty(params.actor, params, _targets, batch, batch, pack, rng, rng, task)
+    trunk = params.actor["params"]["MLP_0"]["Dense_1"]["kernel"]
+    moved_trunk = _assign(params.actor, ("params", "MLP_0", "Dense_1", "kernel"), trunk + 0.2)
+    pen_trunk = agent.actor_penalty(moved_trunk, params, _targets, batch, batch, pack, rng, rng, task)
+    head = params.actor["params"]["Dense_0"]["kernel"]
+    cols = (jnp.arange(head.shape[1]) % num_tasks) == 1
+    moved_head = _assign(params.actor, ("params", "Dense_0", "kernel"), head.at[:, cols].add(1.0))
+    pen_head = agent.actor_penalty(moved_head, params, _targets, batch, batch, pack, rng, rng, task)
+    if not (float(pen_trunk) > float(base) + 1.0 and abs(float(pen_head) - float(base)) < 1e-4):
+        raise SystemExit(f"L2 head mask failed base {base} trunk {pen_trunk} head {pen_head}")
+
+    k_in2_out3 = jnp.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype=jnp.float32)
+    from cw_sac.regularize import isometry_gram, parseval_gram
+
+    if abs(float(isometry_gram(k_in2_out3))) > 1e-5:
+        raise SystemExit(f"isometry should be zero for this partial isometry, got {isometry_gram(k_in2_out3)}")
+    # Flax (in, out)=(2, 3). Parseval is ||K.T @ K - I_3||_F^2 = 1.
+    if abs(float(parseval_gram(k_in2_out3, 1.0)) - 1.0) > 1e-5:
+        raise SystemExit(f"parseval gram {parseval_gram(k_in2_out3, 1.0)} is not ||WW^T - I||")
+    from cw_sac.regularize import network_parseval
+
+    before = float(network_parseval(params.actor, 1.0))
+    after = float(network_parseval(moved_head, 1.0))
+    if abs(before - after) > 1e-4:
+        raise SystemExit("parseval penalizes the task head")
+
+    kl_agent = make_agent("policy-kl", num_tasks, coef=1.0, per_task=4, stat_batch=4, stat_chunk=4)
+    kl_pack = kl_agent.initial_pack(params)
+    obs = batch["obs"][:1]
+    mu, log_std = kl_agent.actor.apply(params.actor, obs)
+    kl_pack = kl_pack._replace(
+        obs=kl_pack.obs.at[:1].set(obs),
+        mu=kl_pack.mu.at[:1].set(jnp.zeros_like(mu)),
+        log_std=kl_pack.log_std.at[:1].set(jnp.zeros_like(log_std)),
+        mem_size=jnp.int32(1),
+        has_previous=jnp.bool_(True),
+    )
+    got = float(kl_agent.actor_penalty(params.actor, params, _targets, batch, batch, kl_pack, rng, rng, task))
+    from cw_sac.distill import kl_diag_gaussian
+
+    forward = float(kl_diag_gaussian(mu, log_std, jnp.zeros_like(mu), jnp.zeros_like(log_std)))
+    reverse = float(kl_diag_gaussian(jnp.zeros_like(mu), jnp.zeros_like(log_std), mu, log_std))
+    if abs(got - forward) > 1e-4 or abs(got - reverse) < 1e-3:
+        raise SystemExit(f"policy KL direction got {got} forward {forward} reverse {reverse}")
+
+    bc = make_agent("bc", num_tasks, coef=1.0, per_task=4, stat_batch=4, stat_chunk=4)
+    bc_pack = bc.initial_pack(params)._replace(
+        obs=kl_pack.obs,
+        mu=kl_pack.mu,
+        mem_size=jnp.int32(1),
+        has_previous=jnp.bool_(True),
+    )
+    bc_pen = float(bc.actor_penalty(params.actor, params, _targets, batch, batch, bc_pack, rng, rng, task))
+    mse = float(jnp.mean(jnp.sum(jnp.square(mu - jnp.zeros_like(mu)), axis=-1)))
+    if abs(bc_pen - mse) > 1e-4:
+        raise SystemExit(f"BC penalty {bc_pen} is not the mean squared mean {mse}")
+
+    fr = make_agent("feature-replay", num_tasks, coef=1.0, per_task=4, stat_batch=4, stat_chunk=4)
+    action = jnp.tanh(mu)
+    fr_pack = fr.initial_pack(params)._replace(
+        obs=kl_pack.obs,
+        action=kl_pack.action.at[:1].set(action),
+        prev_action=kl_pack.prev_action.at[:1].set(action),
+        feature=kl_pack.feature.at[:1].set(100.0),
+        mem_size=jnp.int32(1),
+        has_previous=jnp.bool_(True),
+    )
+    fr_pen = float(fr.actor_penalty(params.actor, params, _targets, batch, batch, fr_pack, rng, rng, task))
+    fr_pack2 = fr_pack._replace(feature=jnp.zeros_like(fr_pack.feature))
+    fr_pen2 = float(fr.actor_penalty(params.actor, params, _targets, batch, batch, fr_pack2, rng, rng, task))
+    if abs(fr_pen - fr_pen2) > 1e-5:
+        raise SystemExit("feature replay still depends on stored features")
+
+    ewc = make_agent("ewc", num_tasks, coef=1.0, per_task=4, stat_batch=4, stat_chunk=4)
+    ewc_pack = ewc.initial_pack(params)
+    ones = jax.tree.map(jnp.ones_like, params.actor)
+    zeros = jax.tree.map(jnp.zeros_like, params.actor)
+    anchor0 = params.actor
+    anchor1 = moved_trunk
+    ewc_pack = ewc_pack._replace(
+        ewc_anchor=jax.tree.map(lambda a, b: jnp.stack([a, b]), anchor0, anchor1),
+        ewc_fisher=jax.tree.map(lambda a, b: jnp.stack([a, b]), ones, zeros),
+        task_count=jnp.int32(2),
+        has_previous=jnp.bool_(True),
+    )
+    # At the second anchor the first task still contributes, so the penalty is not zero.
+    at_second = float(ewc.actor_penalty(anchor1, params, _targets, batch, batch, ewc_pack, rng, rng, task))
+    if at_second < 1.0:
+        raise SystemExit(f"EWC collapsed to a single anchor, penalty at the latest anchor is {at_second}")
+
+    si = make_agent("si", num_tasks, coef=1.0, per_task=4, stat_batch=4, stat_chunk=4, si_xi=0.1)
+    si_pack = si.initial_pack(params)
+    start = jax.tree.map(lambda leaf: leaf - 1.0, params.actor)
+    omega = jax.tree.map(jnp.ones_like, params.actor)
+    si_pack = si_pack._replace(
+        si_actor=omega,
+        si_start_actor=start,
+        si_critic1=jax.tree.map(jnp.ones_like, params.critic1),
+        si_start_critic1=jax.tree.map(lambda leaf: leaf - 1.0, params.critic1),
+        si_critic2=jax.tree.map(jnp.ones_like, params.critic2),
+        si_start_critic2=jax.tree.map(lambda leaf: leaf - 1.0, params.critic2),
+        imp_actor=jax.tree.map(jnp.zeros_like, params.actor),
+        imp_critic1=jax.tree.map(jnp.zeros_like, params.critic1),
+        imp_critic2=jax.tree.map(jnp.zeros_like, params.critic2),
+    )
+    folded = si._fold_si(params, si_pack)
+    got_imp = float(jax.tree.leaves(folded.imp_actor)[0].reshape(-1)[0])
+    if abs(got_imp - (1.0 / 1.1)) > 1e-4:
+        raise SystemExit(f"SI importance {got_imp} is not ω/(Δ^2+ξ) = {1/1.1}")
+
+    vcl = make_agent("vcl", num_tasks, coef=1.0, per_task=4, stat_batch=4, stat_chunk=4)
+    vcl_pack = vcl.initial_pack(params)._replace(
+        has_previous=jnp.bool_(True),
+        vcl_prior_mean=params.actor,
+        vcl_prior_logvar=vcl.initial_pack(params).vcl_logvar,
+    )
+    # prior logvar above is the initial posterior logvar, and prior mean is the current mean.
+    vcl_pack = vcl_pack._replace(vcl_logvar=vcl_pack.vcl_prior_logvar)
+    kl = float(vcl._kl(params.actor, vcl_pack.vcl_logvar, vcl_pack))
+    if abs(kl) > 1e-3:
+        raise SystemExit(f"VCL KL at the previous posterior is {kl}")
+
+    wd = make_agent("weight-decay", num_tasks, coef=0.1, per_task=4, stat_batch=4, stat_chunk=4, lr=1.0)
+    from cw_sac.regularize import decay_kernels
+
+    decayed = decay_kernels(params, wd.lr * wd.coef)
+    k0 = params.actor["params"]["MLP_0"]["Dense_1"]["kernel"]
+    k1 = decayed.actor["params"]["MLP_0"]["Dense_1"]["kernel"]
+    b0 = params.actor["params"]["MLP_0"]["Dense_1"]["bias"]
+    b1 = decayed.actor["params"]["MLP_0"]["Dense_1"]["bias"]
+    if not np.allclose(np.asarray(k1), np.asarray(k0) * 0.9, atol=1e-5):
+        raise SystemExit("AdamW did not scale kernels by (1 - ηλ)")
+    if not np.allclose(np.asarray(b0), np.asarray(b1)):
+        raise SystemExit("AdamW decayed a bias")
+    scale = params.actor["params"]["MLP_0"]["LayerNorm_0"]["scale"]
+    scale_d = decayed.actor["params"]["MLP_0"]["LayerNorm_0"]["scale"]
+    if not np.allclose(np.asarray(scale), np.asarray(scale_d)):
+        raise SystemExit("AdamW decayed LayerNorm")
+
+    from cw_sac.regularize import network_isometry, sample_train_and_ref
+
+    iso_before = float(network_isometry(params.actor))
+    iso_after = float(network_isometry(moved_head))
+    if abs(iso_before - iso_after) < 1e-4:
+        raise SystemExit("dynamical isometry ignores the task head")
+    iso_grad = jax.grad(network_isometry)(params.actor)
+    iso_norm = _tree_norm(iso_grad)
+    parseval_grad = _tree_norm(jax.grad(lambda actor: network_parseval(actor, 1.0))(params.actor))
+    print(
+        f"parseval at init {before:.4f}  parseval grad {parseval_grad:.4f}"
+        f"  isometry grad {iso_norm:.4f}  iso step {iso_norm * 1e-3 * 1e-3:.6e}"
+    )
+
+    buf = replay.empty(20, OBS_BODY + num_tasks)
+    rows = _batch(jax.random.PRNGKey(9), num_tasks, 20)
+    rows["obs"] = jnp.arange(20, dtype=jnp.float32)[:, None] * jnp.ones((1, OBS_BODY + num_tasks))
+    buf = replay.insert(buf, rows)
+    train, ref = sample_train_and_ref(buf, jax.random.PRNGKey(1), 4)
+    train_ids = set(np.asarray(train["obs"][:, 0]).tolist())
+    ref_ids = set(np.asarray(ref["obs"][:, 0]).tolist())
+    if len(train_ids) != 4 or len(ref_ids) != 4 or train_ids & ref_ids:
+        raise SystemExit(f"train and reference batches overlap: {sorted(train_ids)} {sorted(ref_ids)}")
+    jit_train, jit_ref = jax.jit(lambda b, k: sample_train_and_ref(b, k, 4))(buf, jax.random.PRNGKey(2))
+    jit_train_ids = set(np.asarray(jit_train["obs"][:, 0]).tolist())
+    jit_ref_ids = set(np.asarray(jit_ref["obs"][:, 0]).tolist())
+    if len(jit_train_ids) != 4 or jit_train_ids & jit_ref_ids:
+        raise SystemExit("jitted reference batch is not disjoint")
+
+    lane = make_agent(
+        "feature-replay", num_tasks, coef=1.0, per_task=8, stat_batch=4, stat_chunk=4, num_envs=4
+    )
+    ring = replay.empty(32, OBS_BODY + num_tasks)
+    actions = jnp.arange(40, dtype=jnp.float32)[:, None] * jnp.ones((1, 4))
+    payload = _batch(jax.random.PRNGKey(5), num_tasks, 40)
+    payload["action"] = actions
+    payload["done"] = jnp.zeros((40,), dtype=jnp.float32)
+    ring = replay.insert(ring, payload)
+    stored = lane._store_jump_memory(params, ring, lane.initial_pack(params), jax.random.PRNGKey(6))
+    got_prev = np.asarray(stored.prev_action[:8, 0])
+    got_action = np.asarray(stored.action[:8, 0])
+
+    def _ring_value(physical: int) -> float:
+        # 40 writes into 32 slots. Indices 0..7 hold the wrapped values 32..39.
+        return float(32 + physical) if physical < 8 else float(physical)
+
+    for action_v, prev_v in zip(got_action, got_prev):
+        physical = int(action_v) % 32
+        expect = _ring_value((physical - 4) % 32)
+        if abs(prev_v - expect) > 1e-4:
+            raise SystemExit(f"feature replay pair {action_v} -> {prev_v}, expected {expect}")
+
+    vc = make_agent("value-clone", num_tasks, coef=1.0, per_task=4, stat_batch=4, stat_chunk=4)
+    vc_pack = vc.initial_pack(params)
+    remembered = vc._soft_value(params, batch["obs"], rng)
+    vc_pack = vc_pack._replace(
+        obs=vc_pack.obs.at[:4].set(batch["obs"]),
+        value=vc_pack.value.at[:4].set(remembered),
+        mem_size=jnp.int32(4),
+        has_previous=jnp.bool_(True),
+    )
+    from cw_sac.agent import Critics
+
+    same = float(
+        vc.critic_penalty(
+            Critics(params.critic1, params.critic2),
+            params,
+            _targets,
+            batch,
+            batch,
+            vc_pack,
+            jax.random.PRNGKey(1),
+            jax.random.PRNGKey(2),
+            task,
+        )
+    )
+    other = float(
+        vc.critic_penalty(
+            Critics(params.critic1, params.critic2),
+            params,
+            _targets,
+            batch,
+            batch,
+            vc_pack,
+            jax.random.PRNGKey(3),
+            jax.random.PRNGKey(4),
+            task,
+        )
+    )
+    if abs(same) > 1e-4 or abs(same - other) > 1e-5:
+        raise SystemExit(f"value clone is noisy at the stored network: {same} vs {other}")
+
+    print("formula checks passed")
+
+
+def _tiny_buf(num_tasks: int):
+    buf = replay.empty(32, OBS_BODY + num_tasks)
+    return replay.insert(buf, _batch(jax.random.PRNGKey(4), num_tasks, 16))
+
+
 def main() -> None:
     check_trunk(2)
     if tuple(REGULARIZERS) != tuple(REGULARIZERS.keys()):
         raise SystemExit("registry is not a stable mapping")
     if len(REGULARIZERS) != 17:
         raise SystemExit(f"expected 17 regularizers, found {len(REGULARIZERS)}")
+    check_formulas()
     for name in REGULARIZERS:
         check_one(name)
     print("all 17 regularizers finite")

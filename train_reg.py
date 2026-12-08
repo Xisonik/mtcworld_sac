@@ -82,6 +82,7 @@ def train(args: argparse.Namespace) -> None:
         num_tasks,
         coef=args.reg_coef,
         per_task=args.reg_samples,
+        num_envs=args.num_envs,
         lr=args.lr,
         gamma=args.gamma,
         polyak=args.polyak,
@@ -239,7 +240,7 @@ def train(args: argparse.Namespace) -> None:
         if task_idx < num_tasks - 1 and int(jax.device_get(buf["size"])) > 0:
             print(f"task {task_idx} {name}: consolidate {args.regularizer}", flush=True)
             rng, cons_rng = jax.random.split(rng)
-            pack = agent.consolidate(params, buf, pack, cons_rng)
+            pack = agent.consolidate(params, buf, pack, cons_rng, task_idx)
 
         del current_eval, eval_env
         _release_gpu({})
