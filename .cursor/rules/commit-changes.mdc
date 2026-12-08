@@ -5,10 +5,10 @@ alwaysApply: true
 
 # Commit changes
 
-After a change to the project is finished, commit it in the same turn. One logical change is one commit. The message says what changed and why, in one or two sentences.
+When development of a change is finished, commit it in the same turn. Do not wait for a separate request to commit. One logical change is one commit. The message says what changed and why, in one or two sentences.
 
 - Stage only the files that belong to this change.
-- Do not commit secrets, `runs/`, weights, replay buffers, or other experiment artifacts.
+- Do not commit secrets, `runs/`, weights, replay buffers, queue logs, or other experiment artifacts.
 - Do not commit when the user said not to, and do not create an empty commit.
 - Do not push, change git config, skip hooks, or force-push.
 - Pass the message with a heredoc:
