@@ -170,6 +170,23 @@ def _scale(tree, factor):
     return jax.tree.map(lambda a: a * factor, tree)
 
 
+def _mean_normalize(tree):
+    """Divide by the mean so each task's Fisher has the same scale.
+
+    Schwarz et al. normalise every task Fisher before accumulating it. The
+    parameter count is fixed, so dividing by the mean removes the norm
+    without changing which weights are relatively important.
+    """
+    total = jnp.float32(0.0)
+    count = jnp.float32(0.0)
+    for leaf in jax.tree.leaves(tree):
+        total = total + jnp.sum(leaf)
+        count = count + jnp.float32(leaf.size)
+    mean = total / jnp.maximum(count, jnp.float32(1.0))
+    scale = jnp.float32(1.0) / jnp.maximum(mean, jnp.float32(1e-12))
+    return jax.tree.map(lambda leaf: leaf * scale, tree)
+
+
 def weighted_sq(tree, anchor, weight):
     def one(value, origin, scale):
         return jnp.sum(scale * jnp.square(value - origin))
@@ -231,11 +248,11 @@ def decay_kernels(tree, step_scale):
 
 
 def _logvar_like(actor):
-    """Posterior log-variance. Dense weights start at -6; LayerNorm stays deterministic."""
+    """Posterior log-variance. Every kernel and bias starts at -6."""
 
     def one(path, leaf):
         names = _path_names(path)
-        if names and names[-1] in ("kernel", "bias") and "LayerNorm_0" not in names:
+        if names and names[-1] in ("kernel", "bias"):
             return jnp.full_like(leaf, jnp.float32(-6.0))
         return jnp.full_like(leaf, jnp.float32(-30.0))
 
@@ -277,6 +294,8 @@ class RegPack(NamedTuple):
     action: jax.Array
     prev_action: jax.Array
     value: jax.Array
+    q1: jax.Array
+    q2: jax.Array
     feature: jax.Array
     next_feature: jax.Array
     mu: jax.Array
@@ -394,6 +413,8 @@ class RegularizedSAC(SAC):
             action=jnp.zeros((slots, ACTION_DIM), dtype=jnp.float32),
             prev_action=jnp.zeros((slots, ACTION_DIM), dtype=jnp.float32),
             value=jnp.zeros((slots,), dtype=jnp.float32),
+            q1=jnp.zeros((slots,), dtype=jnp.float32),
+            q2=jnp.zeros((slots,), dtype=jnp.float32),
             feature=jnp.zeros((slots, 256), dtype=jnp.float32),
             next_feature=jnp.zeros((slots, 256), dtype=jnp.float32),
             mu=jnp.zeros((slots, ACTION_DIM), dtype=jnp.float32),
@@ -744,6 +765,9 @@ class RegularizedSAC(SAC):
                 imp_critic2=_add(pack.imp_critic2, critic2),
             )
         gamma = jnp.float32(self.online_gamma)
+        actor = _mean_normalize(actor)
+        critic1 = _mean_normalize(critic1)
+        critic2 = _mean_normalize(critic2)
         return pack._replace(
             imp_actor=_add(_scale(pack.imp_actor, gamma), actor),
             imp_critic1=_add(_scale(pack.imp_critic1, gamma), critic1),
@@ -755,9 +779,7 @@ class RegularizedSAC(SAC):
 
         def one(omega, now, start, old):
             delta = now - start
-            # A negative path integral would reward leaving the anchor. The
-            # importance is credit for lowering the loss, so the noisy part is cut.
-            return old + jnp.maximum(omega / (jnp.square(delta) + xi), jnp.float32(0.0))
+            return old + omega / (jnp.square(delta) + xi)
 
         return pack._replace(
             imp_actor=jax.tree.map(one, pack.si_actor, params.actor, pack.si_start_actor, pack.imp_actor),
@@ -774,6 +796,9 @@ class RegularizedSAC(SAC):
     def _store_memory(self, params: Params, batch: dict, pack: RegPack, rng: jax.Array) -> RegPack:
         mu, log_std = self.actor.apply(params.actor, batch["obs"])
         value = self._soft_value(params, batch["obs"], rng)
+        expert_action = jnp.tanh(mu)
+        q1 = self.critic.apply(params.critic1, batch["obs"], expert_action)
+        q2 = self.critic.apply(params.critic2, batch["obs"], expert_action)
         feature = mlp_hidden(params.actor, batch["obs"][:, :OBS_BODY])
         next_feature = mlp_hidden(params.actor, batch["next_obs"][:, :OBS_BODY])
         prev = batch["prev_action"] if "prev_action" in batch else batch["action"]
@@ -792,6 +817,8 @@ class RegularizedSAC(SAC):
             action=put(pack.action, batch["action"]),
             prev_action=put(pack.prev_action, prev),
             value=put(pack.value, value),
+            q1=put(pack.q1, q1),
+            q2=put(pack.q2, q2),
             feature=put(pack.feature, feature),
             next_feature=put(pack.next_feature, next_feature),
             mu=put(pack.mu, mu),
@@ -880,17 +907,33 @@ class _Quadratic(RegularizedSAC):
 
 
 class L2Previous(_Quadratic):
-    """``Σ (θ - θ*)^2`` on the trunk, finished heads, and temperature.
+    """Continual World equation (7) with ``F = 1``.
 
-    The head that is training now is left out, so a new task can move it.
-    The critic stays free, as in Continual World. ``regularize_critic=True``
-    is the actor-and-critic variant.
+    After each finished task every protected weight gains importance 1, and
+    the anchor moves to that task's weights. While learning task ``k`` the
+    trunk and the finished heads are pulled with weight ``k - 1``. The head
+    that is training now is left out: with this coefficient a new head pinned
+    to its initialization cannot move. The critic stays free unless
+    ``regularize_critic=True``.
     """
 
     name = "l2"
-    imp_init = "ones"
+    imp_init = "zeros"
     regularize_alpha = True
     mask_heads = True
+
+    def consolidate(self, params: Params, buf: dict, pack: RegPack, rng: jax.Array, task_idx: int = 0) -> RegPack:
+        pack = super().consolidate(params, buf, pack, rng, task_idx)
+        return pack._replace(
+            imp_actor=_add(pack.imp_actor, _ones_like(pack.imp_actor)),
+            imp_critic1=_add(pack.imp_critic1, _ones_like(pack.imp_critic1)),
+            imp_critic2=_add(pack.imp_critic2, _ones_like(pack.imp_critic2)),
+        )
+
+    def alpha_penalty(self, log_alpha, pack, task_idx):
+        base = super().alpha_penalty(log_alpha, pack, task_idx)
+        level = jnp.reshape(jax.tree.leaves(pack.imp_actor)[0], (-1,))[0]
+        return base * level
 
 
 class EWC(_Quadratic):
@@ -946,6 +989,7 @@ class VCL(RegularizedSAC):
     """
 
     name = "vcl"
+    kl_per = 1_000_000
 
     def initial_pack(self, params: Params) -> RegPack:
         pack = super().initial_pack(params)
@@ -961,13 +1005,16 @@ class VCL(RegularizedSAC):
         )
 
     def _kl(self, means, logvar, pack: RegPack):
+        """Closed-form KL(q_t || q_{t-1}) on every kernel and bias.
+
+        The paper subtracts this once from the sum of log-likelihoods. The SAC
+        term is a batch mean, so the KL is divided by the number of transitions
+        in the task. On the first task q_0 is the Gaussian prior.
+        """
+
         def part(path, mean, lv, pm, plv):
             names = _path_names(path)
-            if (
-                "MLP_0" not in names
-                or "LayerNorm_0" in names
-                or names[-1] not in ("kernel", "bias")
-            ):
+            if not names or names[-1] not in ("kernel", "bias"):
                 return jnp.float32(0.0)
             var = jnp.exp(lv)
             prior_var = jnp.exp(plv)
@@ -981,12 +1028,12 @@ class VCL(RegularizedSAC):
         total = jnp.float32(0.0)
         for leaf in jax.tree.leaves(pieces):
             total = total + leaf
-        return _previous(pack, total)
+        return total / jnp.float32(self.kl_per)
 
     def _snapshot_prior(self, params: Params, pack: RegPack) -> RegPack:
         def copy_leaf(path, prior, current):
             names = _path_names(path)
-            if "MLP_0" in names and "LayerNorm_0" not in names and names[-1] in ("kernel", "bias"):
+            if names and names[-1] in ("kernel", "bias"):
                 return current
             return prior
 
@@ -1092,7 +1139,12 @@ class VCL(RegularizedSAC):
 
 
 class OnlineEWC(EWC):
-    """One running Fisher, ``F ← γ F + F_new``, and the latest anchor only."""
+    """Schwarz equations (8) and (9).
+
+    Each new Fisher is divided by its mean, then ``F* ← γ F* + F``. The
+    penalty uses ``γ F*``, not the stored ``F*`` itself. One anchor, the
+    latest MAP weights.
+    """
 
     name = "online-ewc"
     online_gamma = 0.9
@@ -1101,14 +1153,22 @@ class OnlineEWC(EWC):
         # The running Fisher lives in ``imp_actor``. Do not allocate per-task stacks.
         return RegularizedSAC.initial_pack(self, params)
 
+    def _gamma_pack(self, pack: RegPack) -> RegPack:
+        gamma = jnp.float32(self.online_gamma)
+        return pack._replace(
+            imp_actor=_scale(pack.imp_actor, gamma),
+            imp_critic1=_scale(pack.imp_critic1, gamma),
+            imp_critic2=_scale(pack.imp_critic2, gamma),
+        )
+
     def actor_penalty(self, actor_params, params, targets, batch, ref, pack, rng_pi, rng_aux, task_idx):
         return _Quadratic.actor_penalty(
-            self, actor_params, params, targets, batch, ref, pack, rng_pi, rng_aux, task_idx
+            self, actor_params, params, targets, batch, ref, self._gamma_pack(pack), rng_pi, rng_aux, task_idx
         )
 
     def critic_penalty(self, box, params, targets, batch, ref, pack, rng_next, rng_aux, task_idx):
         return _Quadratic.critic_penalty(
-            self, box, params, targets, batch, ref, pack, rng_next, rng_aux, task_idx
+            self, box, params, targets, batch, ref, self._gamma_pack(pack), rng_next, rng_aux, task_idx
         )
 
 
@@ -1164,10 +1224,12 @@ class _MemoryPenalty(RegularizedSAC):
 
 
 class BehavioralCloning(_MemoryPenalty):
-    """Mean squared error between the current pre-tanh mean and the expert mean.
+    """ClonEx algorithm 1: KL on the actor and squared error on both critics.
 
-    The expert mean is the actor at the end of the finished task, on states
-    from that task. The critic is not cloned.
+    Targets are the network outputs at the end of the finished task.
+    ``D_KL(π || π_expert)`` uses the pre-tanh Gaussian. Each critic is
+    evaluated at ``tanh(μ_expert)``, the action the expert used when the
+    target Q was stored.
     """
 
     name = "bc"
@@ -1175,8 +1237,18 @@ class BehavioralCloning(_MemoryPenalty):
     def actor_penalty(self, actor_params, params, targets, batch, ref, pack, rng_pi, rng_aux, task_idx):
         del params, targets, batch, rng_pi, task_idx
         index = self._rows(pack, rng_aux, ref["obs"].shape[0])
-        mu, _log_std = self.actor.apply(actor_params, pack.obs[index])
-        err = jnp.mean(jnp.sum(jnp.square(mu - pack.mu[index]), axis=-1))
+        mu, log_std = self.actor.apply(actor_params, pack.obs[index])
+        kl = kl_diag_gaussian(mu, log_std, pack.mu[index], pack.log_std[index])
+        return _previous(pack, jnp.float32(self.coef) * kl)
+
+    def critic_penalty(self, box, params, targets, batch, ref, pack, rng_next, rng_aux, task_idx):
+        del params, targets, batch, rng_next, task_idx
+        index = self._rows(pack, rng_aux, ref["obs"].shape[0])
+        obs = pack.obs[index]
+        action = jax.lax.stop_gradient(jnp.tanh(pack.mu[index]))
+        q1 = self.critic.apply(box.critic1, obs, action)
+        q2 = self.critic.apply(box.critic2, obs, action)
+        err = jnp.mean(jnp.square(q1 - pack.q1[index]) + jnp.square(q2 - pack.q2[index]))
         return _previous(pack, jnp.float32(self.coef) * err)
 
 
@@ -1220,27 +1292,31 @@ class ValueClone(_MemoryPenalty):
 
 
 class FeatureDistill(_MemoryPenalty):
-    """Mean squared L2 distance of the shared actor trunk on old states.
+    """C-NAV equation (1): squared distance to the frozen previous encoder.
 
-    Gradients flow only through the current trunk. Stored features are constants.
+    Both trunks see the same observations. The teacher is the actor at the
+    end of the previous task. Gradients flow only through the current trunk.
+    The paper sums over the trajectory; this is that sum divided by its length.
     """
 
     name = "feature-distill"
 
     def actor_penalty(self, actor_params, params, targets, batch, ref, pack, rng_pi, rng_aux, task_idx):
-        del params, targets, batch, rng_pi, task_idx
-        index = self._index(pack, rng_aux, ref["obs"].shape[0])
-        hidden = mlp_hidden(actor_params, pack.obs[index][:, :OBS_BODY])
-        err = jnp.mean(jnp.sum(jnp.square(hidden - pack.feature[index]), axis=-1))
+        del params, targets, ref, rng_pi, rng_aux, task_idx
+        body = batch["obs"][:, :OBS_BODY]
+        current = mlp_hidden(actor_params, body)
+        teacher = mlp_hidden(pack.anchor_actor, body)
+        err = jnp.mean(jnp.sum(jnp.square(current - jax.lax.stop_gradient(teacher)), axis=-1))
         return _previous(pack, jnp.float32(self.coef) * err)
 
 
 class FeatureReplay(_MemoryPenalty):
-    """Weighted behavioral cloning on stored actions, not a feature MSE.
+    """C-NAV equation (2), on this actor.
 
-    ``w = 1 + γ 1[||a_t - a_{t-1}|| > δ]`` and
-    ``R = -E[w log π(a_t | s_t)]``. There is no sequential decoder, so the
-    history in the C-NAV loss is this one-step weight.
+    ``w_t = 1 + γ 1[a_t ≠ a_{t-1}]`` and the loss is ``-E[w log π(a_t | ·)]``.
+    The paper's decoder reads the feature history ``h_{1:t}``. This actor is
+    ``π(a | s)`` and has no sequence decoder, so the condition is the state.
+    The indicator is inequality of the stored actions, not a distance threshold.
     """
 
     name = "feature-replay"
@@ -1251,12 +1327,10 @@ class FeatureReplay(_MemoryPenalty):
         index = self._rows(pack, rng_aux, ref["obs"].shape[0])
         mu, log_std = self.actor.apply(actor_params, pack.obs[index])
         logp = squashed_logprob(mu, log_std, pack.action[index])
-        jump = jnp.sqrt(
-            jnp.sum(jnp.square(pack.action[index] - pack.prev_action[index]), axis=-1) + jnp.float32(1e-12)
+        changed = jnp.any(
+            jnp.abs(pack.action[index] - pack.prev_action[index]) > jnp.float32(0.0), axis=-1
         )
-        weight = jnp.float32(1.0) + jnp.float32(self.fr_gamma) * (jump > jnp.float32(self.fr_delta)).astype(
-            jnp.float32
-        )
+        weight = jnp.float32(1.0) + jnp.float32(self.fr_gamma) * changed.astype(jnp.float32)
         return _previous(pack, -jnp.float32(self.coef) * jnp.mean(weight * logp))
 
 
@@ -1292,22 +1366,26 @@ class DynIsometry(RegularizedSAC):
 
 
 class PolicyChurn(RegularizedSAC):
-    """Squared change of pre-tanh mu since the previous update, on a reference batch.
+    """KL change of the Gaussian policy since the previous update.
 
-    CHAIN uses the network before the last step as a constant target, because
-    the post-update weights are not available while the loss is formed.
-    ``lambda = beta EMA(|L_actor|) / (EMA(|R|) + eps)``. For SAC the paper's
-    target relative scale beta is 5e-5.
+    CHAIN uses KL for a stochastic policy and the network before the last
+    step as a constant target, because the post-update weights are not
+    available while the loss is formed. ``lambda = beta EMA(|L_actor|) /
+    (EMA(|R|) + eps)``. For SAC the paper's target relative scale beta is 5e-5.
     """
 
     name = "policy-churn"
     track_previous = True
 
     def _churn(self, actor_params, previous, obs):
-        mu_now, _log_std = self.actor.apply(actor_params, obs)
-        mu_before, _log_std_before = self.actor.apply(previous, obs)
-        diff = mu_now - jax.lax.stop_gradient(mu_before)
-        return jnp.float32(0.5) * jnp.mean(jnp.sum(jnp.square(diff), axis=-1))
+        mu_now, log_std_now = self.actor.apply(actor_params, obs)
+        mu_before, log_std_before = self.actor.apply(previous, obs)
+        return kl_diag_gaussian(
+            mu_now,
+            log_std_now,
+            jax.lax.stop_gradient(mu_before),
+            jax.lax.stop_gradient(log_std_before),
+        )
 
     def _lam(self, pack: RegPack):
         return jnp.float32(self.coef) * pack.ema_loss / (pack.ema_churn + jnp.float32(1e-8))

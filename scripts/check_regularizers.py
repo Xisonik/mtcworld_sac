@@ -150,6 +150,10 @@ def check_formulas() -> None:
     pen_head = agent.actor_penalty(moved_head, params, _targets, batch, batch, pack, rng, rng, task)
     if not (float(pen_trunk) > float(base) + 1.0 and abs(float(pen_head) - float(base)) < 1e-4):
         raise SystemExit(f"L2 head mask failed base {base} trunk {pen_trunk} head {pen_head}")
+    pack_two = agent.consolidate(params, _tiny_buf(num_tasks), pack, rng, 1)
+    pen_two = agent.actor_penalty(moved_trunk, params, _targets, batch, batch, pack_two, rng, rng, task)
+    if abs(float(pen_two) - 2.0 * float(pen_trunk)) > 1e-3 * max(1.0, abs(float(pen_two))):
+        raise SystemExit(f"L2 importance did not grow: one task {pen_trunk} two tasks {pen_two}")
 
     k_in2_out3 = jnp.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype=jnp.float32)
     from cw_sac.regularize import isometry_gram, parseval_gram
@@ -192,10 +196,10 @@ def check_formulas() -> None:
         mem_size=jnp.int32(1),
         has_previous=jnp.bool_(True),
     )
+    bc_pack = bc_pack._replace(log_std=bc_pack.log_std.at[:1].set(jnp.zeros_like(log_std)))
     bc_pen = float(bc.actor_penalty(params.actor, params, _targets, batch, batch, bc_pack, rng, rng, task))
-    mse = float(jnp.mean(jnp.sum(jnp.square(mu - jnp.zeros_like(mu)), axis=-1)))
-    if abs(bc_pen - mse) > 1e-4:
-        raise SystemExit(f"BC penalty {bc_pen} is not the mean squared mean {mse}")
+    if abs(bc_pen - forward) > 1e-4:
+        raise SystemExit(f"BC actor penalty {bc_pen} is not KL(current || expert) {forward}")
 
     fr = make_agent("feature-replay", num_tasks, coef=1.0, per_task=4, stat_batch=4, stat_chunk=4)
     action = jnp.tanh(mu)
@@ -273,9 +277,9 @@ def check_formulas() -> None:
     negative = si._fold_si(
         params, si_pack._replace(si_actor=jax.tree.map(lambda leaf: -jnp.ones_like(leaf), params.actor))
     )
-    lowest = min(float(jnp.min(leaf)) for leaf in jax.tree.leaves(negative.imp_actor))
-    if lowest < 0.0:
-        raise SystemExit(f"SI importance went negative: {lowest}")
+    got_neg = float(jax.tree.leaves(negative.imp_actor)[0].reshape(-1)[0])
+    if abs(got_neg - (-1.0 / 1.1)) > 1e-4:
+        raise SystemExit(f"SI dropped a negative path integral: {got_neg}")
     for free in ("l2", "si"):
         if make_agent(free, num_tasks, per_task=4, stat_batch=4, stat_chunk=4).regularize_critic:
             raise SystemExit(f"{free} regularizes the critic by default")
@@ -371,11 +375,13 @@ def check_formulas() -> None:
     mu_bias = params.actor["params"]["Dense_0"]["bias"]
     shifted = _assign(params.actor, ("params", "Dense_0", "bias"), mu_bias + 0.5)
     moved = float(pc.actor_penalty(shifted, params, _targets, batch, batch, pc_pack, rng, rng, task))
-    mu_now, _ls_now = pc.actor.apply(shifted, batch["obs"])
-    mu_before, _ls_before = pc.actor.apply(params.actor, batch["obs"])
-    expect = float(pc.coef) * 0.5 * float(jnp.mean(jnp.sum(jnp.square(mu_now - mu_before), axis=-1)))
-    if abs(moved - expect) > 1e-6 * max(1.0, abs(expect)):
-        raise SystemExit(f"policy churn {moved} is not beta/2 ||d mu||^2 = {expect}")
+    mu_now, ls_now = pc.actor.apply(shifted, batch["obs"])
+    mu_before, ls_before = pc.actor.apply(params.actor, batch["obs"])
+    from cw_sac.distill import kl_diag_gaussian as _kl_churn
+
+    expect = float(pc.coef) * float(_kl_churn(mu_now, ls_now, mu_before, ls_before))
+    if abs(moved - expect) > 1e-4 * max(1.0, abs(expect)):
+        raise SystemExit(f"policy churn {moved} is not beta KL(current || previous) = {expect}")
     from cw_sac.agent import Critics as _Critics
 
     vch = make_agent("value-churn", num_tasks, coef=1.0, per_task=4, stat_batch=4, stat_chunk=4)
