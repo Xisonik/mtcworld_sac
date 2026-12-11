@@ -453,7 +453,104 @@ def _tiny_buf(num_tasks: int):
     return replay.insert(buf, _batch(jax.random.PRNGKey(4), num_tasks, 16))
 
 
+def check_shuffle() -> None:
+    """Sum is kept, order changes, and a fixed shift does not keep the same penalty."""
+    from cw_sac.regularize import shuffle_actor_importance, shuffle_tree, weighted_sq
+
+    value = {"w": jnp.array([0.1, 1.0], dtype=jnp.float32)}
+    anchor = {"w": jnp.zeros((2,), dtype=jnp.float32)}
+    weight = {"w": jnp.array([100.0, 1.0], dtype=jnp.float32)}
+    swapped = {"w": jnp.array([1.0, 100.0], dtype=jnp.float32)}
+    before = 0.5 * float(weighted_sq(value, anchor, weight))
+    after = 0.5 * float(weighted_sq(value, anchor, swapped))
+    if abs(before - 1.0) > 1e-4 or abs(after - 50.005) > 1e-3:
+        raise SystemExit(f"fixed shifts 0.1 and 1.0: before {before}, after {after}")
+
+    source = {"a": jnp.arange(8.0), "b": jnp.array([3.0, 1.0, 4.0, 1.0, 5.0])}
+    got = shuffle_tree(source, jax.random.PRNGKey(1000))
+    for key in source:
+        left = np.asarray(source[key])
+        right = np.asarray(got[key])
+        if not np.isclose(left.sum(), right.sum()) or np.array_equal(left, right):
+            raise SystemExit(f"shuffle of {key} did not keep the sum or did not change the order")
+
+    num_tasks = 2
+    si = make_agent("si", num_tasks, coef=1.0, per_task=4, stat_batch=4, stat_chunk=4)
+    params, _targets, _opt = si.init(jax.random.PRNGKey(0))
+    pack = si.initial_pack(params)
+
+    def _fill(tree):
+        leaves, treedef = jax.tree.flatten(tree)
+        filled = []
+        cursor = 0
+        for leaf in leaves:
+            values = jnp.arange(leaf.size, dtype=jnp.float32).reshape(leaf.shape) + cursor
+            filled.append(values)
+            cursor += int(leaf.size)
+        return jax.tree.unflatten(treedef, filled)
+
+    pack = pack._replace(imp_actor=_fill(pack.imp_actor), imp_critic1=_fill(pack.imp_critic1))
+    critic_before = np.asarray(jax.tree.leaves(jax.device_get(pack.imp_critic1))[0])
+    anchor_before = np.asarray(jax.tree.leaves(jax.device_get(pack.anchor_actor))[0])
+    shuffled = shuffle_actor_importance(pack, jax.random.PRNGKey(1000), "si")
+    actor_before = np.asarray(jax.tree.leaves(jax.device_get(pack.imp_actor))[0]).reshape(-1)
+    actor_after = np.asarray(jax.tree.leaves(jax.device_get(shuffled.imp_actor))[0]).reshape(-1)
+    if not np.isclose(actor_before.sum(), actor_after.sum()) or np.array_equal(actor_before, actor_after):
+        raise SystemExit("SI importance shuffle did not keep the sum or the order")
+    critic_after = np.asarray(jax.tree.leaves(jax.device_get(shuffled.imp_critic1))[0])
+    anchor_after = np.asarray(jax.tree.leaves(jax.device_get(shuffled.anchor_actor))[0])
+    if not np.array_equal(critic_before, critic_after) or not np.array_equal(anchor_before, anchor_after):
+        raise SystemExit("SI shuffle moved the critic importance or the anchor")
+
+    ewc = make_agent("ewc", num_tasks, coef=1.0, per_task=4, stat_batch=4, stat_chunk=4)
+    ewc_pack = ewc.initial_pack(params)._replace(ewc_fisher=_fill(ewc.initial_pack(params).ewc_fisher))
+    fisher_before = np.asarray(jax.tree.leaves(jax.device_get(ewc_pack.ewc_fisher))[0])
+    ewc_after = shuffle_actor_importance(ewc_pack, jax.random.PRNGKey(1002), "ewc")
+    fisher_after = np.asarray(jax.tree.leaves(jax.device_get(ewc_after.ewc_fisher))[0])
+    if fisher_before.shape[0] < 2:
+        raise SystemExit("EWC Fisher has no task axis")
+    if not np.isclose(fisher_before[0].sum(), fisher_after[0].sum()) or np.array_equal(fisher_before[0], fisher_after[0]):
+        raise SystemExit("EWC task-0 Fisher shuffle did not keep the sum or the order")
+    if not np.array_equal(fisher_before[1], fisher_after[1]):
+        raise SystemExit("EWC shuffle touched a task other than the first")
+    print(
+        f"shuffle keeps the sum; fixed shifts give {before:.3f} then {after:.3f}"
+    )
+
+
+def check_diag() -> None:
+    """The logged penalty term is the term inside the actor loss, coef included once."""
+    from cw_sac.regularize import ACTOR_DIAG_KEYS
+
+    num_tasks = 2
+    agent = make_agent("ewc", num_tasks, coef=10000.0, per_task=4, stat_batch=4, stat_chunk=4)
+    agent.records_diag = True
+    rng = jax.random.PRNGKey(1)
+    params, targets, opt_state = agent.init(rng)
+    pack = agent.consolidate(params, _tiny_buf(num_tasks), agent.initial_pack(params), rng, 0)
+    kernel = params.actor["params"]["MLP_0"]["Dense_0"]["kernel"]
+    moved = _assign(params.actor, ("params", "MLP_0", "Dense_0", "kernel"), kernel + 0.05)
+    params = params._replace(actor=moved)
+    batch = _batch(rng, num_tasks, 4)
+    metrics = agent.update(params, targets, opt_state, batch, rng, jnp.int32(1), pack, batch)[4]
+    for key in ACTOR_DIAG_KEYS:
+        number = float(np.asarray(jax.device_get(metrics[key])))
+        if not np.isfinite(number):
+            raise SystemExit(f"diag {key} is {number}")
+    reg_term = float(np.asarray(jax.device_get(metrics["reg_term"])))
+    bc_loss = float(np.asarray(jax.device_get(metrics["bc_loss"])))
+    if abs(reg_term - bc_loss) > 1e-4:
+        raise SystemExit(f"reg_term {reg_term} is not the actor penalty {bc_loss}")
+    if float(np.asarray(jax.device_get(metrics["reg_grad_norm"]))) <= 0.0:
+        raise SystemExit("penalty gradient norm did not move off the anchor")
+    if reg_term <= 0.0:
+        raise SystemExit("penalty term did not move off the anchor")
+    print(f"diag finite  reg_term {reg_term:.6f}")
+
+
 def main() -> None:
+    check_shuffle()
+    check_diag()
     check_trunk(2)
     if tuple(REGULARIZERS) != tuple(REGULARIZERS.keys()):
         raise SystemExit("registry is not a stable mapping")

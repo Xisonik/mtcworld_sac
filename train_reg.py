@@ -28,7 +28,14 @@ from MTCWorldMJX.cw_benchmarks import CW_EPISODE_HORIZON, CW_STEPS_PER_TASK, TAS
 
 from cw_sac import buffer as replay
 from cw_sac.agent import OBS_BODY
-from cw_sac.regularize import DEFAULT_COEF, REGULARIZERS, make_agent, make_reg_updater
+from cw_sac.regularize import (
+    ACTOR_DIAG_KEYS,
+    DEFAULT_COEF,
+    REGULARIZERS,
+    make_agent,
+    make_reg_updater,
+    shuffle_actor_importance,
+)
 from cw_sac.rollout import make_env, make_task_fns
 from train import (
     _append_curve,
@@ -44,6 +51,36 @@ from train import (
     _update_experiment,
     updates_in_range,
 )
+
+
+# grad_ratio = ||∇(член штрафа)|| / (||∇(потеря актора без штрафа)|| + 1e-8).
+# Член штрафа уже умножен на коэффициент. Критик в эти нормы не входит.
+_DIAG_HEADER = (
+    "env_steps,pi_loss,reg_term,pi_grad_norm,reg_grad_norm,"
+    "grad_ratio,grad_cosine,anchor_l2,collect_success,first_success_step"
+)
+
+
+def _append_diag(path: Path, env_steps: int, means: dict, collect_success: float, first_success_step: int) -> None:
+    new_file = not path.exists()
+    collect = "" if collect_success != collect_success else f"{collect_success:.6f}"
+    line = (
+        f"{int(env_steps)},{means['pi_loss']:.6f},{means['reg_term']:.6f},"
+        f"{means['pi_grad_norm']:.6f},{means['reg_grad_norm']:.6f},{means['grad_ratio']:.6f},"
+        f"{means['grad_cosine']:.6f},{means['anchor_l2']:.6f},{collect},{int(first_success_step)}\n"
+    )
+    with path.open("a", encoding="utf-8") as handle:
+        if new_file:
+            handle.write(_DIAG_HEADER + "\n")
+        handle.write(line)
+
+
+def _importance_sum(pack, regularizer: str) -> float:
+    tree = pack.imp_actor if regularizer != "ewc" else jax.tree.map(lambda leaf: leaf[0], pack.ewc_fisher)
+    total = 0.0
+    for leaf in jax.tree.leaves(tree):
+        total += float(np.sum(np.asarray(jax.device_get(leaf))))
+    return total
 
 
 def _save_reg(path: Path, pack) -> None:
@@ -65,6 +102,10 @@ def train(args: argparse.Namespace) -> None:
         raise ValueError(f"start_task must be in 0..{num_tasks - 1}")
     if args.start_task and args.resume is None:
         raise ValueError("--start-task requires --resume pointing at the previous task checkpoint")
+    if args.stop_after_task is not None and not 0 <= args.stop_after_task < num_tasks:
+        raise ValueError(f"stop_after_task must be in 0..{num_tasks - 1}")
+    if args.shuffle_importance and args.regularizer not in ("si", "mas", "ewc"):
+        raise ValueError("--shuffle-importance supports si, mas, and ewc")
     if args.batch_size > args.replay_size:
         raise ValueError("batch_size cannot exceed replay_size")
     chunk_transitions = args.chunk_steps * args.num_envs
@@ -90,6 +131,7 @@ def train(args: argparse.Namespace) -> None:
         polyak=args.polyak,
         target_std=args.target_std,
     )
+    agent.records_diag = args.regularizer in ("si", "mas", "ewc")
     rng = jax.random.PRNGKey(args.seed)
     rng, init_rng = jax.random.split(rng)
     params, targets, opt_state = agent.init(init_rng)
@@ -139,6 +181,8 @@ def train(args: argparse.Namespace) -> None:
         "regularizer": args.regularizer,
         "reg_coef": args.reg_coef,
         "regularize_critic": args.regularize_critic,
+        "shuffle_importance": bool(args.shuffle_importance),
+        "stop_after_task": args.stop_after_task,
         "num_envs": args.num_envs,
         "steps_per_task": args.steps_per_task,
         "chunk_steps": args.chunk_steps,
@@ -146,6 +190,7 @@ def train(args: argparse.Namespace) -> None:
     }
     _configure_gpu()
     curve_path = log_dir / "current_task_success.csv"
+    diag_path = log_dir / "diagnostics.csv"
     _open_curve(curve_path, args.start_task)
     done_steps = args.start_task * _task_env_steps(args.steps_per_task, chunk_transitions)
     experiment_id = _begin_experiment(args, log_dir, done_steps)
@@ -163,6 +208,17 @@ def train(args: argparse.Namespace) -> None:
             agent, eval_env, task_idx, args.eval_episodes, args.eval_episodes
         )
         print(f"task {task_idx} {name}: reset", flush=True)
+        if args.shuffle_importance and task_idx == 1:
+            kind = "ewc_fisher" if args.regularizer == "ewc" else "imp_actor"
+            before_sum = _importance_sum(pack, args.regularizer)
+            pack = shuffle_actor_importance(
+                pack, jax.random.PRNGKey(1000 + int(args.seed)), args.regularizer
+            )
+            after_sum = _importance_sum(pack, args.regularizer)
+            print(
+                f"shuffled {kind} key {1000 + int(args.seed)}  sum {before_sum:.6f} -> {after_sum:.6f}",
+                flush=True,
+            )
         rng, reset_rng = jax.random.split(rng)
         state, ep_ret, ep_succ = initial_state(reset_rng)
         buf = replay.reset(buf)
@@ -172,6 +228,11 @@ def train(args: argparse.Namespace) -> None:
         wall = time.perf_counter()
         logged_steps = 0
         success_run = 0
+        diag_acc = {key: 0.0 for key in ACTOR_DIAG_KEYS}
+        diag_n = 0
+        win_succ = 0.0
+        win_count = 0.0
+        first_success_step = -1
         _publish_status(args, task_idx, num_tasks, name, task_steps)
 
         while task_steps < args.steps_per_task:
@@ -194,7 +255,7 @@ def train(args: argparse.Namespace) -> None:
             _publish_status(args, task_idx, num_tasks, name, task_steps)
             metrics = None
             if n_updates:
-                params, targets, opt_state, rng, pack, metrics = updater(
+                params, targets, opt_state, rng, pack, metrics, diag_sum = updater(
                     params,
                     targets,
                     opt_state,
@@ -204,6 +265,10 @@ def train(args: argparse.Namespace) -> None:
                     jnp.int32(task_idx),
                     pack,
                 )
+                if agent.records_diag:
+                    for key in ACTOR_DIAG_KEYS:
+                        diag_acc[key] += _block_scalar(diag_sum[key])
+                    diag_n += int(n_updates)
             if (task_steps // args.num_envs) % CW_EPISODE_HORIZON == 0:
                 rng, reset_rng = jax.random.split(rng)
                 state, ep_ret, ep_succ = initial_state(reset_rng)
@@ -214,13 +279,23 @@ def train(args: argparse.Namespace) -> None:
                     success_run, jax.device_get(transitions["success"])
                 )
                 solved = peak >= args.solve_steps
-
-            if (
+            should_log = (
                 task_steps - last_log >= args.log_every
                 or task_steps >= args.steps_per_task
                 or solved
-            ):
+            )
+            if agent.records_diag or should_log:
                 succ_sum, ret_sum, count, rew_sum = (_block_scalar(x) for x in sums)
+            if agent.records_diag:
+                win_succ += succ_sum
+                win_count += count
+                if first_success_step < 0:
+                    flags = np.asarray(jax.device_get(transitions["success"]))
+                    if flags.size and np.any(flags >= 1.0):
+                        step_i = int(np.argmax(np.any(flags >= 1.0, axis=-1)))
+                        first_success_step = (task_steps - new_steps) + (step_i + 1) * args.num_envs
+
+            if should_log:
                 elapsed = time.perf_counter() - wall
                 rate = (task_steps - logged_steps) / elapsed if elapsed > 0 else 0.0
                 message = f"task {task_idx} {name}  steps {task_steps}  {rate:.0f} env-steps/s"
@@ -248,6 +323,14 @@ def train(args: argparse.Namespace) -> None:
                 if solved:
                     message += f"  success held {peak} steps"
                 print(message, flush=True)
+                if agent.records_diag and diag_n > 0:
+                    means = {key: diag_acc[key] / diag_n for key in ACTOR_DIAG_KEYS}
+                    collect_success = (win_succ / win_count) if win_count > 0 else float("nan")
+                    _append_diag(diag_path, task_steps, means, collect_success, first_success_step)
+                    diag_acc = {key: 0.0 for key in ACTOR_DIAG_KEYS}
+                    diag_n = 0
+                    win_succ = 0.0
+                    win_count = 0.0
                 last_log = task_steps
                 logged_steps = task_steps
                 wall = time.perf_counter()
@@ -294,14 +377,24 @@ def train(args: argparse.Namespace) -> None:
             steps=done_steps,
             tasks_trained=task_idx + 1,
         )
+        if args.stop_after_task is not None and task_idx >= args.stop_after_task:
+            print(
+                f"stop-after-task {args.stop_after_task}: task {task_idx + 1} does not start",
+                flush=True,
+            )
+            break
 
-    scores = _scores_dict(matrix)
-    history["scores"] = scores
+    square = bool(matrix) and all(len(row) == len(matrix) for row in matrix)
+    if square:
+        scores = _scores_dict(matrix)
+        history["scores"] = scores
+        print(
+            "P {average_performance:.3f}  F {forgetting:.3f}  B {backward_transfer:.3f}".format(**scores),
+            flush=True,
+        )
+    else:
+        print(f"saved matrix with {len(matrix)} rows", flush=True)
     (log_dir / "metrics.json").write_text(json.dumps(history, indent=2))
-    print(
-        "P {average_performance:.3f}  F {forgetting:.3f}  B {backward_transfer:.3f}".format(**scores),
-        flush=True,
-    )
 
 
 def _publish_status(args, task_idx: int, num_tasks: int, task_name: str, task_steps: int) -> None:
@@ -386,6 +479,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--log-dir", type=Path, default=None)
     parser.add_argument("--comment", default="")
     parser.add_argument("--start-task", type=int, default=0)
+    parser.add_argument(
+        "--stop-after-task",
+        type=int,
+        default=None,
+        help="Finish this task index, write its snapshot, and do not start the next task.",
+    )
+    parser.add_argument(
+        "--shuffle-importance",
+        action="store_true",
+        help="Permute actor importance once at the start of task 2. Key is 1000 + seed.",
+    )
     parser.add_argument("--resume", type=Path, default=None)
     parser.add_argument(
         "--reg-state",

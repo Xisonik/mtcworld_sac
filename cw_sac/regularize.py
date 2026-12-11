@@ -211,6 +211,69 @@ def _previous(pack, value):
     return jnp.where(pack.has_previous, value, jnp.float32(0.0))
 
 
+ACTOR_DIAG_KEYS = (
+    "pi_loss",
+    "reg_term",
+    "pi_grad_norm",
+    "reg_grad_norm",
+    "grad_ratio",
+    "grad_cosine",
+    "anchor_l2",
+)
+
+
+def _l2(tree) -> jax.Array:
+    total = jnp.float32(0.0)
+    for leaf in jax.tree.leaves(tree):
+        total = total + jnp.sum(jnp.square(leaf))
+    return jnp.sqrt(total)
+
+
+def _dot(left, right) -> jax.Array:
+    total = jnp.float32(0.0)
+    for left_leaf, right_leaf in zip(jax.tree.leaves(left), jax.tree.leaves(right)):
+        total = total + jnp.sum(left_leaf * right_leaf)
+    return total
+
+
+def _shuffle_flat(values: jax.Array, key: jax.Array) -> jax.Array:
+    flat = jnp.reshape(values, (-1,))
+    perm = jax.random.permutation(key, flat.shape[0])
+    return jnp.reshape(flat[perm], values.shape)
+
+
+def shuffle_tree(tree, key: jax.Array):
+    """Permute each tensor in place. The multiset of values is unchanged."""
+    leaves, treedef = jax.tree.flatten(tree)
+    if not leaves:
+        return tree
+    keys = jax.random.split(key, len(leaves))
+    return jax.tree.unflatten(
+        treedef, [_shuffle_flat(leaf, sub) for leaf, sub in zip(leaves, keys)]
+    )
+
+
+def shuffle_actor_importance(pack: RegPack, key: jax.Array, regularizer: str) -> RegPack:
+    """Permute actor importance once. The first-task anchor is not moved.
+
+    EWC permutes the task-0 Fisher inside each tensor. SI and MAS permute
+    ``imp_actor``. Critic importance stays as it was. ``key`` is
+    ``PRNGKey(1000 + seed)``.
+    """
+    if regularizer == "ewc":
+        leaves, treedef = jax.tree.flatten(pack.ewc_fisher)
+        keys = jax.random.split(key, max(len(leaves), 1))
+        shuffled = []
+        for leaf, sub in zip(leaves, keys):
+            if leaf.ndim < 1:
+                raise ValueError("EWC Fisher leaf has no task axis")
+            shuffled.append(leaf.at[0].set(_shuffle_flat(leaf[0], sub)))
+        return pack._replace(ewc_fisher=jax.tree.unflatten(treedef, shuffled))
+    if regularizer in ("si", "mas"):
+        return pack._replace(imp_actor=shuffle_tree(pack.imp_actor, key))
+    raise ValueError(f"--shuffle-importance supports si, mas, and ewc, not {regularizer}")
+
+
 def _stack_zeros(tree, n: int):
     return jax.tree.map(lambda leaf: jnp.zeros((n,) + leaf.shape, leaf.dtype), tree)
 
@@ -335,6 +398,7 @@ class RegularizedSAC(SAC):
     decoupled_decay = False
     decoupled_iso = False
     track_previous = False
+    records_diag = False
     parseval_scale = 1.0
     fr_gamma = 1.0
     fr_delta = 0.5
@@ -500,6 +564,38 @@ class RegularizedSAC(SAC):
         del log_alpha, pack, task_idx
         return jnp.float32(0.0)
 
+    def _actor_diag(
+        self, params, targets, batch, ref, pack, rng_pi, rng_aux, task_idx, actor_grads, sac_grads, actor_reg
+    ):
+        """Separate actor gradients. The penalty term already includes ``coef``.
+
+        ``grad_ratio`` is ``||∇R|| / (||∇L_actor|| + 1e-8)``. Critic weights
+        are not in either norm. SI already holds ``∇L_actor``, so its penalty
+        gradient is the applied gradient minus that vector.
+        """
+        if sac_grads is not None:
+            g_pi = sac_grads.actor
+            g_reg = jax.tree.map(lambda total, pi: total - pi, actor_grads, g_pi)
+        else:
+            g_reg = jax.grad(
+                lambda actor: self.actor_penalty(
+                    actor, params, targets, batch, ref, pack, rng_pi, rng_aux, task_idx
+                )
+            )(params.actor)
+            g_pi = jax.tree.map(lambda total, reg: total - reg, actor_grads, g_reg)
+        pi_norm = _l2(g_pi)
+        reg_norm = _l2(g_reg)
+        dot = _dot(g_pi, g_reg)
+        delta = jax.tree.map(lambda value, origin: value - origin, params.actor, pack.anchor_actor)
+        return {
+            "reg_term": actor_reg,
+            "pi_grad_norm": pi_norm,
+            "reg_grad_norm": reg_norm,
+            "grad_ratio": reg_norm / (pi_norm + jnp.float32(1e-8)),
+            "grad_cosine": dot / jnp.maximum(pi_norm * reg_norm, jnp.float32(1e-8)),
+            "anchor_l2": _l2(delta),
+        }
+
     def update(
         self,
         params: Params,
@@ -544,6 +640,21 @@ class RegularizedSAC(SAC):
             return sac_loss + penalty, (q1_loss, q2_loss, penalty)
 
         actor_grads, (pi_loss, logp, actor_reg) = jax.grad(actor_loss, has_aux=True)(params.actor)
+        diag = None
+        if self.records_diag:
+            diag = self._actor_diag(
+                params,
+                targets,
+                batch,
+                ref,
+                pack,
+                rng_pi,
+                rng_aux,
+                task_idx,
+                actor_grads,
+                sac_grads,
+                actor_reg,
+            )
         critic_grads, (q1_loss, q2_loss, critic_reg) = jax.grad(critic_loss, has_aux=True)(
             Critics(params.critic1, params.critic2)
         )
@@ -601,6 +712,8 @@ class RegularizedSAC(SAC):
             "alpha_loss": alpha_loss,
             "bc_loss": actor_reg + critic_reg + alpha_reg,
         }
+        if diag is not None:
+            metrics.update(diag)
         return params, targets, opt_state, pack, metrics
 
     def _iso_step(self, before: Params, params: Params) -> Params:
@@ -980,6 +1093,7 @@ class MAS(_Quadratic):
 
 
 class VCL(RegularizedSAC):
+    records_diag = False
     """Diagonal Gaussian posterior on the actor, trained by reparameterization.
 
     The SAC loss is the expected likelihood term. After the first task the
@@ -1577,28 +1691,35 @@ def make_reg_updater(agent: RegularizedSAC, batch_size: int):
     metric_keys = ("pi_loss", "q1_loss", "q2_loss", "alpha_loss", "bc_loss")
     # A Python flag, so the sequential sampler is not traced into the other methods.
     disjoint = agent.name in ("policy-churn", "value-churn")
+    record_diag = bool(agent.records_diag)
 
     @jax.jit
     def run(params, targets, opt_state, buf, rng, n_updates, task_idx, pack):
-        zeros = {key: jnp.array(0.0, dtype=jnp.float32) for key in metric_keys}
+        metric_init = metric_keys
+        if record_diag:
+            metric_init = tuple(dict.fromkeys((*metric_keys, *ACTOR_DIAG_KEYS)))
+        zeros = {key: jnp.array(0.0, dtype=jnp.float32) for key in metric_init}
+        diag0 = {key: jnp.array(0.0, dtype=jnp.float32) for key in ACTOR_DIAG_KEYS}
 
         def cond(carry):
             return carry[0] < n_updates
 
         def body(carry):
-            i, params, targets, opt_state, rng, pack, _metrics = carry
+            i, params, targets, opt_state, rng, pack, _metrics, diag_sum = carry
             rng, sample_rng, update_rng = jax.random.split(rng, 3)
             batch, ref = sample_train_and_ref(buf, sample_rng, batch_size, disjoint=disjoint)
             params, targets, opt_state, pack, metrics = agent.update(
                 params, targets, opt_state, batch, update_rng, task_idx, pack, ref
             )
-            return i + 1, params, targets, opt_state, rng, pack, metrics
+            if record_diag:
+                diag_sum = {key: diag_sum[key] + metrics[key] for key in ACTOR_DIAG_KEYS}
+            return i + 1, params, targets, opt_state, rng, pack, metrics, diag_sum
 
-        _i, params, targets, opt_state, rng, pack, metrics = jax.lax.while_loop(
+        _i, params, targets, opt_state, rng, pack, metrics, diag_sum = jax.lax.while_loop(
             cond,
             body,
-            (jnp.array(0, dtype=jnp.int32), params, targets, opt_state, rng, pack, zeros),
+            (jnp.array(0, dtype=jnp.int32), params, targets, opt_state, rng, pack, zeros, diag0),
         )
-        return params, targets, opt_state, rng, pack, metrics
+        return params, targets, opt_state, rng, pack, metrics, diag_sum
 
     return run
