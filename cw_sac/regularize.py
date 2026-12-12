@@ -253,6 +253,32 @@ def shuffle_tree(tree, key: jax.Array):
     )
 
 
+def _fill_mean(values: jax.Array) -> jax.Array:
+    values = jnp.asarray(values)
+    mean = jnp.mean(values).astype(values.dtype)
+    return jnp.full(values.shape, mean)
+
+
+def flatten_actor_importance(pack: RegPack, regularizer: str) -> RegPack:
+    """Replace actor importance with its per-tensor mean. The sum is unchanged.
+
+    EWC flattens only the task-0 Fisher inside each tensor. SI and MAS flatten
+    ``imp_actor``. The anchor and critic importance stay as they were.
+    """
+    if regularizer == "ewc":
+        leaves, treedef = jax.tree.flatten(pack.ewc_fisher)
+        filled = []
+        for leaf in leaves:
+            leaf = jnp.asarray(leaf)
+            if leaf.ndim < 1:
+                raise ValueError("EWC Fisher leaf has no task axis")
+            filled.append(leaf.at[0].set(_fill_mean(leaf[0])))
+        return pack._replace(ewc_fisher=jax.tree.unflatten(treedef, filled))
+    if regularizer in ("si", "mas"):
+        return pack._replace(imp_actor=jax.tree.map(_fill_mean, pack.imp_actor))
+    raise ValueError(f"--flatten-importance supports si, mas, and ewc, not {regularizer}")
+
+
 def shuffle_actor_importance(pack: RegPack, key: jax.Array, regularizer: str) -> RegPack:
     """Permute actor importance once. The first-task anchor is not moved.
 

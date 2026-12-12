@@ -34,6 +34,7 @@ from cw_sac.regularize import (
     REGULARIZERS,
     make_agent,
     make_reg_updater,
+    flatten_actor_importance,
     shuffle_actor_importance,
 )
 from cw_sac.rollout import make_env, make_task_fns
@@ -106,6 +107,10 @@ def train(args: argparse.Namespace) -> None:
         raise ValueError(f"stop_after_task must be in 0..{num_tasks - 1}")
     if args.shuffle_importance and args.regularizer not in ("si", "mas", "ewc"):
         raise ValueError("--shuffle-importance supports si, mas, and ewc")
+    if args.flatten_importance and args.regularizer not in ("si", "mas", "ewc"):
+        raise ValueError("--flatten-importance supports si, mas, and ewc")
+    if args.shuffle_importance and args.flatten_importance:
+        raise ValueError("choose either --shuffle-importance or --flatten-importance")
     if args.batch_size > args.replay_size:
         raise ValueError("batch_size cannot exceed replay_size")
     chunk_transitions = args.chunk_steps * args.num_envs
@@ -182,6 +187,7 @@ def train(args: argparse.Namespace) -> None:
         "reg_coef": args.reg_coef,
         "regularize_critic": args.regularize_critic,
         "shuffle_importance": bool(args.shuffle_importance),
+        "flatten_importance": bool(args.flatten_importance),
         "stop_after_task": args.stop_after_task,
         "num_envs": args.num_envs,
         "steps_per_task": args.steps_per_task,
@@ -217,6 +223,15 @@ def train(args: argparse.Namespace) -> None:
             after_sum = _importance_sum(pack, args.regularizer)
             print(
                 f"shuffled {kind} key {1000 + int(args.seed)}  sum {before_sum:.6f} -> {after_sum:.6f}",
+                flush=True,
+            )
+        if args.flatten_importance and task_idx == 1:
+            kind = "ewc_fisher" if args.regularizer == "ewc" else "imp_actor"
+            before_sum = _importance_sum(pack, args.regularizer)
+            pack = flatten_actor_importance(pack, args.regularizer)
+            after_sum = _importance_sum(pack, args.regularizer)
+            print(
+                f"flattened {kind}  sum {before_sum:.6f} -> {after_sum:.6f}",
                 flush=True,
             )
         rng, reset_rng = jax.random.split(rng)
@@ -489,6 +504,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--shuffle-importance",
         action="store_true",
         help="Permute actor importance once at the start of task 2. Key is 1000 + seed.",
+    )
+    parser.add_argument(
+        "--flatten-importance",
+        action="store_true",
+        help="Replace actor importance with its per-tensor mean at the start of task 2.",
     )
     parser.add_argument("--resume", type=Path, default=None)
     parser.add_argument(

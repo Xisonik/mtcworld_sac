@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 
 os.environ["JAX_PLATFORMS"] = "cpu"
 
@@ -527,6 +528,92 @@ def check_shuffle() -> None:
     )
 
 
+def _assert_flat(before, after, label: str) -> None:
+    before_np = np.asarray(jax.device_get(before), dtype=np.float64)
+    after_np = np.asarray(jax.device_get(after), dtype=np.float64)
+    if before_np.shape != after_np.shape:
+        raise SystemExit(f"{label} changed shape")
+    if not np.isclose(before_np.sum(), after_np.sum(), rtol=1e-5, atol=1e-4):
+        raise SystemExit(f"{label} sum {before_np.sum()} -> {after_np.sum()}")
+    mean = before_np.mean() if before_np.size else 0.0
+    if before_np.size and not np.allclose(after_np, mean, rtol=1e-5, atol=1e-5):
+        raise SystemExit(f"{label} is not its mean")
+
+
+def check_flatten() -> None:
+    """Per-tensor mean keeps the sum and leaves the anchor and the critic alone."""
+    from cw_sac.regularize import flatten_actor_importance
+
+    weight = {"w": jnp.array([100.0, 1.0], dtype=jnp.float32), "b": jnp.array([4.0, 0.0, 2.0])}
+    flat = jax.tree.map(lambda leaf: jnp.full(leaf.shape, jnp.mean(leaf)), weight)
+    for key in weight:
+        _assert_flat(weight[key], flat[key], key)
+
+    num_tasks = 2
+    si = make_agent("si", num_tasks, coef=1.0, per_task=4, stat_batch=4, stat_chunk=4)
+    params, _targets, _opt = si.init(jax.random.PRNGKey(0))
+    pack = si.initial_pack(params)
+
+    def _fill(tree):
+        leaves, treedef = jax.tree.flatten(tree)
+        filled = []
+        cursor = 0
+        for leaf in leaves:
+            values = jnp.arange(leaf.size, dtype=jnp.float32).reshape(leaf.shape) + cursor
+            filled.append(values)
+            cursor += int(leaf.size)
+        return jax.tree.unflatten(treedef, filled)
+
+    pack = pack._replace(imp_actor=_fill(pack.imp_actor), imp_critic1=_fill(pack.imp_critic1))
+    critic_before = np.asarray(jax.tree.leaves(jax.device_get(pack.imp_critic1))[0])
+    anchor_before = np.asarray(jax.tree.leaves(jax.device_get(pack.anchor_actor))[0])
+    flattened = flatten_actor_importance(pack, "si")
+    for before, after in zip(jax.tree.leaves(pack.imp_actor), jax.tree.leaves(flattened.imp_actor)):
+        _assert_flat(before, after, "synthetic actor importance")
+    critic_after = np.asarray(jax.tree.leaves(jax.device_get(flattened.imp_critic1))[0])
+    anchor_after = np.asarray(jax.tree.leaves(jax.device_get(flattened.anchor_actor))[0])
+    if not np.array_equal(critic_before, critic_after) or not np.array_equal(anchor_before, anchor_after):
+        raise SystemExit("flatten moved the critic importance or the anchor")
+
+    ewc = make_agent("ewc", num_tasks, coef=1.0, per_task=4, stat_batch=4, stat_chunk=4)
+    ewc_pack = ewc.initial_pack(params)._replace(ewc_fisher=_fill(ewc.initial_pack(params).ewc_fisher))
+    fisher_before = jax.tree.leaves(ewc_pack.ewc_fisher)[0]
+    ewc_flat = flatten_actor_importance(ewc_pack, "ewc")
+    fisher_after = jax.tree.leaves(ewc_flat.ewc_fisher)[0]
+    _assert_flat(fisher_before[0], fisher_after[0], "EWC task-0 Fisher")
+    if not np.array_equal(np.asarray(jax.device_get(fisher_before[1])), np.asarray(jax.device_get(fisher_after[1]))):
+        raise SystemExit("EWC flatten touched a task other than the first")
+
+    root = Path("/media/xiso/Storage1/xiso/mtcworld_sac/runs")
+    from flax.serialization import from_bytes
+
+    full = make_agent("si", num_tasks, coef=0.01, per_task=1024, num_envs=128)
+    full_params, _full_targets, _full_opt = full.init(jax.random.PRNGKey(0))
+    template = full.initial_pack(full_params)
+    for seed in (0, 1, 2):
+        path = root / f"cw10_penalty_si_seed{seed}_task0" / "reg_task_0.msgpack"
+        if not path.is_file():
+            raise SystemExit(f"missing snapshot {path}")
+        loaded = from_bytes(template, path.read_bytes())
+        before_sum = float(sum(np.sum(np.asarray(jax.device_get(leaf))) for leaf in jax.tree.leaves(loaded.imp_actor)))
+        anchor_leaf = np.asarray(jax.tree.leaves(jax.device_get(loaded.anchor_actor))[0])
+        critic_leaf = np.asarray(jax.tree.leaves(jax.device_get(loaded.imp_critic1))[0])
+        got = flatten_actor_importance(loaded, "si")
+        after_sum = float(sum(np.sum(np.asarray(jax.device_get(leaf))) for leaf in jax.tree.leaves(got.imp_actor)))
+        print(f"si seed {seed} importance sum {before_sum:.6f} -> {after_sum:.6f}")
+        if not np.isclose(before_sum, after_sum, rtol=1e-5, atol=1e-3):
+            raise SystemExit(f"si seed {seed} sum changed")
+        for leaf in jax.tree.leaves(got.imp_actor):
+            values = np.asarray(jax.device_get(leaf), dtype=np.float64)
+            if values.size and not np.allclose(values, values.mean(), rtol=1e-5, atol=1e-5):
+                raise SystemExit(f"si seed {seed} tensor is not constant")
+        if not np.array_equal(anchor_leaf, np.asarray(jax.tree.leaves(jax.device_get(got.anchor_actor))[0])):
+            raise SystemExit(f"si seed {seed} anchor moved")
+        if not np.array_equal(critic_leaf, np.asarray(jax.tree.leaves(jax.device_get(got.imp_critic1))[0])):
+            raise SystemExit(f"si seed {seed} critic importance moved")
+    print("flatten keeps the sum; anchor and critic stay")
+
+
 def check_diag() -> None:
     """The logged penalty term is the term inside the actor loss, coef included once."""
     from cw_sac.regularize import ACTOR_DIAG_KEYS
@@ -559,6 +646,7 @@ def check_diag() -> None:
 
 def main() -> None:
     check_shuffle()
+    check_flatten()
     check_diag()
     check_trunk(2)
     if tuple(REGULARIZERS) != tuple(REGULARIZERS.keys()):
