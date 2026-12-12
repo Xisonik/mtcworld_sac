@@ -513,6 +513,15 @@ def check_shuffle() -> None:
         raise SystemExit("EWC task-0 Fisher shuffle did not keep the sum or the order")
     if not np.array_equal(fisher_before[1], fisher_after[1]):
         raise SystemExit("EWC shuffle touched a task other than the first")
+    numpy_pack = ewc_pack._replace(
+        ewc_fisher=jax.tree.map(lambda leaf: np.array(jax.device_get(leaf)), ewc_pack.ewc_fisher)
+    )
+    numpy_after = shuffle_actor_importance(numpy_pack, jax.random.PRNGKey(1002), "ewc")
+    numpy_fisher = np.asarray(jax.tree.leaves(jax.device_get(numpy_after.ewc_fisher))[0])
+    if not np.isclose(fisher_before[0].sum(), numpy_fisher[0].sum()) or np.array_equal(fisher_before[0], numpy_fisher[0]):
+        raise SystemExit("loaded NumPy Fisher did not shuffle task 0")
+    if not np.array_equal(fisher_before[1], numpy_fisher[1]):
+        raise SystemExit("loaded NumPy Fisher shuffle touched a later task")
     print(
         f"shuffle keeps the sum; fixed shifts give {before:.3f} then {after:.3f}"
     )

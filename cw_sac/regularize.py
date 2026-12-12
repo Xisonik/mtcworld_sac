@@ -265,6 +265,8 @@ def shuffle_actor_importance(pack: RegPack, key: jax.Array, regularizer: str) ->
         keys = jax.random.split(key, max(len(leaves), 1))
         shuffled = []
         for leaf, sub in zip(leaves, keys):
+            # A loaded msgpack snapshot stores the Fisher as NumPy.
+            leaf = jnp.asarray(leaf)
             if leaf.ndim < 1:
                 raise ValueError("EWC Fisher leaf has no task axis")
             shuffled.append(leaf.at[0].set(_shuffle_flat(leaf[0], sub)))
