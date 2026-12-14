@@ -125,6 +125,10 @@ def train(args: argparse.Namespace) -> None:
         raise ValueError("choose either --shuffle-importance or --flatten-importance")
     if args.success_stop < 0.0 or args.success_stop > 1.0:
         raise ValueError("success_stop must be in [0, 1]")
+    if args.floor_steps < 0:
+        raise ValueError("floor_steps must be >= 0")
+    if args.floor_success < 0.0 or args.floor_success > 1.0:
+        raise ValueError("floor_success must be in [0, 1]")
     if args.batch_size > args.replay_size:
         raise ValueError("batch_size cannot exceed replay_size")
     chunk_transitions = args.chunk_steps * args.num_envs
@@ -137,6 +141,10 @@ def train(args: argparse.Namespace) -> None:
     log_dir.mkdir(parents=True, exist_ok=True)
     print("JAX devices:", jax.devices(), flush=True)
     stop_note = f"  stop at test success {args.success_stop:.2f}" if args.success_stop > 0 else ""
+    if args.floor_steps > 0:
+        stop_note += (
+            f"  leave after {args.floor_steps} if test success < {args.floor_success:.2f}"
+        )
     print(
         f"{args.tasks}: {num_tasks} tasks  regularizer {args.regularizer}  coef {args.reg_coef}{stop_note}",
         flush=True,
@@ -211,6 +219,8 @@ def train(args: argparse.Namespace) -> None:
         "steps_per_task": args.steps_per_task,
         "chunk_steps": args.chunk_steps,
         "success_stop": args.success_stop,
+        "floor_steps": args.floor_steps,
+        "floor_success": args.floor_success,
         "task_stops": [],
         "matrix": matrix,
     }
@@ -269,6 +279,8 @@ def train(args: argparse.Namespace) -> None:
         win_count = 0.0
         first_success_step = -1
         success_reached = False
+        floor_cut = False
+        floor_checked = False
         solved = False
         last_test = None
         last_rate = 0.0
@@ -326,10 +338,14 @@ def train(args: argparse.Namespace) -> None:
                     success_run, jax.device_get(transitions["success"])
                 )
                 solved = peak >= args.solve_steps
+            cross_floor = (
+                args.floor_steps > 0 and task_steps >= args.floor_steps and not floor_checked
+            )
             should_log = (
                 task_steps - last_log >= args.log_every
                 or task_steps >= args.steps_per_task
                 or solved
+                or cross_floor
             )
             if agent.records_diag or should_log:
                 succ_sum, ret_sum, count, rew_sum = (_block_scalar(x) for x in sums)
@@ -374,6 +390,13 @@ def train(args: argparse.Namespace) -> None:
                 if args.success_stop > 0 and test_success >= args.success_stop:
                     success_reached = True
                     message += f"  reached {args.success_stop:.2f}"
+                if cross_floor and test_success < args.floor_success:
+                    floor_cut = True
+                    message += (
+                        f"  below {args.floor_success:.2f} after {args.floor_steps}"
+                    )
+                if cross_floor:
+                    floor_checked = True
                 if solved:
                     message += f"  success held {peak} steps"
                 print(message, flush=True)
@@ -404,9 +427,18 @@ def train(args: argparse.Namespace) -> None:
                     flush=True,
                 )
                 break
+            if floor_cut:
+                print(
+                    f"task {task_idx} {name}: test_success {last_test:.3f} "
+                    f"< {args.floor_success:.2f} at {task_steps}, leaving",
+                    flush=True,
+                )
+                break
 
         if success_reached:
             stop_reason = "success"
+        elif floor_cut:
+            stop_reason = "floor"
         elif solved:
             stop_reason = "solve_steps"
         else:
@@ -503,6 +535,8 @@ def _publish_status(
     )
     if args.success_stop > 0:
         line += f"  |  стоп при успехе {args.success_stop:.2f}"
+    if args.floor_steps > 0:
+        line += f"  |  обрыв ниже {args.floor_success:.2f} после {args.floor_steps}"
     Path("queues/status.txt").write_text(line + "\n")
 
 
@@ -555,6 +589,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         type=float,
         default=0.0,
         help="Leave the task when logged test success reaches this value. 0 disables it.",
+    )
+    parser.add_argument(
+        "--floor-steps",
+        type=_sci2int,
+        default=0,
+        help="After this many steps, leave if logged test success is below --floor-success. 0 disables it.",
+    )
+    parser.add_argument(
+        "--floor-success",
+        type=float,
+        default=0.05,
+        help="Test-success floor used with --floor-steps.",
     )
     parser.add_argument("--steps-per-task", type=_sci2int, default=CW_STEPS_PER_TASK)
     parser.add_argument(
