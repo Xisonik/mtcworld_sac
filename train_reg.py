@@ -92,12 +92,24 @@ def _load_reg(path: Path, pack):
     return from_bytes(pack, path.read_bytes())
 
 
-def train(args: argparse.Namespace) -> None:
+def _select_tasks(args: argparse.Namespace) -> list[str]:
     sequence = TASK_SEQS[args.tasks]
     limit = len(sequence) if args.num_tasks is None else args.num_tasks
     if not 1 <= limit <= len(sequence):
         raise ValueError(f"num_tasks must be in 1..{len(sequence)} for {args.tasks}")
     tasks = list(sequence[:limit])
+    if args.next_task is not None:
+        known = set(TASK_SEQS["CW50"])
+        if args.next_task not in known:
+            raise ValueError(f"unknown next task {args.next_task}")
+        if len(tasks) < 2:
+            raise ValueError("--next-task needs num-tasks of at least 2")
+        tasks[1] = args.next_task
+    return tasks
+
+
+def train(args: argparse.Namespace) -> None:
+    tasks = _select_tasks(args)
     num_tasks = len(tasks)
     if args.start_task < 0 or args.start_task >= num_tasks:
         raise ValueError(f"start_task must be in 0..{num_tasks - 1}")
@@ -111,6 +123,8 @@ def train(args: argparse.Namespace) -> None:
         raise ValueError("--flatten-importance supports si, mas, and ewc")
     if args.shuffle_importance and args.flatten_importance:
         raise ValueError("choose either --shuffle-importance or --flatten-importance")
+    if args.success_stop < 0.0 or args.success_stop > 1.0:
+        raise ValueError("success_stop must be in [0, 1]")
     if args.batch_size > args.replay_size:
         raise ValueError("batch_size cannot exceed replay_size")
     chunk_transitions = args.chunk_steps * args.num_envs
@@ -122,7 +136,11 @@ def train(args: argparse.Namespace) -> None:
     log_dir = Path(args.log_dir)
     log_dir.mkdir(parents=True, exist_ok=True)
     print("JAX devices:", jax.devices(), flush=True)
-    print(f"{args.tasks}: {num_tasks} tasks  regularizer {args.regularizer}  coef {args.reg_coef}", flush=True)
+    stop_note = f"  stop at test success {args.success_stop:.2f}" if args.success_stop > 0 else ""
+    print(
+        f"{args.tasks}: {num_tasks} tasks  regularizer {args.regularizer}  coef {args.reg_coef}{stop_note}",
+        flush=True,
+    )
 
     agent = make_agent(
         args.regularizer,
@@ -192,6 +210,8 @@ def train(args: argparse.Namespace) -> None:
         "num_envs": args.num_envs,
         "steps_per_task": args.steps_per_task,
         "chunk_steps": args.chunk_steps,
+        "success_stop": args.success_stop,
+        "task_stops": [],
         "matrix": matrix,
     }
     _configure_gpu()
@@ -248,6 +268,16 @@ def train(args: argparse.Namespace) -> None:
         win_succ = 0.0
         win_count = 0.0
         first_success_step = -1
+        success_reached = False
+        solved = False
+        last_test = None
+        last_rate = 0.0
+        if args.success_stop > 0:
+            print(
+                f"task {task_idx} {name}: leave once test_success >= {args.success_stop:.2f}"
+                f"  cap {args.steps_per_task} steps",
+                flush=True,
+            )
         _publish_status(args, task_idx, num_tasks, name, task_steps)
 
         while task_steps < args.steps_per_task:
@@ -267,7 +297,9 @@ def train(args: argparse.Namespace) -> None:
                 task_steps, task_steps + new_steps, args.update_after, args.update_every
             )
             task_steps += new_steps
-            _publish_status(args, task_idx, num_tasks, name, task_steps)
+            remain_steps = max(0, args.steps_per_task - task_steps)
+            eta_s = remain_steps / last_rate if last_rate > 0 else float("inf")
+            _publish_status(args, task_idx, num_tasks, name, task_steps, eta_s)
             metrics = None
             if n_updates:
                 params, targets, opt_state, rng, pack, metrics, diag_sum = updater(
@@ -334,10 +366,18 @@ def train(args: argparse.Namespace) -> None:
                     name,
                     test_success,
                 )
-                message += f"  test_success {test_success:.3f}"
+                last_test = test_success
+                last_rate = rate
+                remain_steps = max(0, args.steps_per_task - task_steps)
+                eta_s = remain_steps / rate if rate > 0 else float("inf")
+                message += f"  test_success {test_success:.3f}  eta {_format_eta(eta_s)} to cap"
+                if args.success_stop > 0 and test_success >= args.success_stop:
+                    success_reached = True
+                    message += f"  reached {args.success_stop:.2f}"
                 if solved:
                     message += f"  success held {peak} steps"
                 print(message, flush=True)
+                _publish_status(args, task_idx, num_tasks, name, task_steps, eta_s)
                 if agent.records_diag and diag_n > 0:
                     means = {key: diag_acc[key] / diag_n for key in ACTOR_DIAG_KEYS}
                     collect_success = (win_succ / win_count) if win_count > 0 else float("nan")
@@ -357,7 +397,29 @@ def train(args: argparse.Namespace) -> None:
                     flush=True,
                 )
                 break
+            if success_reached:
+                print(
+                    f"task {task_idx} {name}: test_success {last_test:.3f} "
+                    f">= {args.success_stop:.2f}, leaving at {task_steps}",
+                    flush=True,
+                )
+                break
 
+        if success_reached:
+            stop_reason = "success"
+        elif solved:
+            stop_reason = "solve_steps"
+        else:
+            stop_reason = "budget"
+        history["task_stops"].append(
+            {
+                "task": name,
+                "task_index": task_idx,
+                "steps": int(task_steps),
+                "reason": stop_reason,
+                "test_success": None if last_test is None else round(float(last_test), 6),
+            }
+        )
         done_steps += task_steps
         del state, ep_ret, ep_succ, transitions, sums, collect, initial_state, _evaluate, env
         _release_gpu({})
@@ -412,8 +474,21 @@ def train(args: argparse.Namespace) -> None:
     (log_dir / "metrics.json").write_text(json.dumps(history, indent=2))
 
 
-def _publish_status(args, task_idx: int, num_tasks: int, task_name: str, task_steps: int) -> None:
-    """One line for the tmux status bar: method, task, and how far the queue is."""
+def _format_eta(seconds: float) -> str:
+    if seconds != seconds or seconds < 0 or seconds == float("inf"):
+        return "?"
+    whole = int(round(seconds))
+    hours, rem = divmod(whole, 3600)
+    minutes, secs = divmod(rem, 60)
+    if hours:
+        return f"{hours}ч {minutes:02d}м"
+    return f"{minutes}м {secs:02d}с"
+
+
+def _publish_status(
+    args, task_idx: int, num_tasks: int, task_name: str, task_steps: int, eta_s: float = float("inf")
+) -> None:
+    """One line for the tmux status bar: method, task, progress, and time left to the step cap."""
     total = int(os.environ.get("MTW_QUEUE_TOTAL", "1"))
     index = int(os.environ.get("MTW_QUEUE_INDEX", "1"))
     budget = max(int(args.steps_per_task), 1)
@@ -424,7 +499,10 @@ def _publish_status(args, task_idx: int, num_tasks: int, task_name: str, task_st
         f"  |  задача {task_idx + 1}/{num_tasks} {task_name}"
         f"  |  {task_frac * 100:.1f}%"
         f"  |  всего {overall * 100:.2f}%"
+        f"  |  осталось ~{_format_eta(eta_s)} до потолка"
     )
+    if args.success_stop > 0:
+        line += f"  |  стоп при успехе {args.success_stop:.2f}"
     Path("queues/status.txt").write_text(line + "\n")
 
 
@@ -467,6 +545,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--num-envs", type=int, default=128)
     parser.add_argument("--num-tasks", type=int, default=None)
+    parser.add_argument(
+        "--next-task",
+        default=None,
+        help="Use this environment as task 1. Task 0 stays the first task of the sequence.",
+    )
+    parser.add_argument(
+        "--success-stop",
+        type=float,
+        default=0.0,
+        help="Leave the task when logged test success reaches this value. 0 disables it.",
+    )
     parser.add_argument("--steps-per-task", type=_sci2int, default=CW_STEPS_PER_TASK)
     parser.add_argument(
         "--solve-steps",
