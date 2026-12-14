@@ -98,13 +98,19 @@ def _select_tasks(args: argparse.Namespace) -> list[str]:
     if not 1 <= limit <= len(sequence):
         raise ValueError(f"num_tasks must be in 1..{len(sequence)} for {args.tasks}")
     tasks = list(sequence[:limit])
+    known = set(TASK_SEQS["CW50"])
+    if args.anchor_task is not None:
+        if args.anchor_task not in known:
+            raise ValueError(f"unknown anchor task {args.anchor_task}")
+        tasks[0] = args.anchor_task
     if args.next_task is not None:
-        known = set(TASK_SEQS["CW50"])
         if args.next_task not in known:
             raise ValueError(f"unknown next task {args.next_task}")
         if len(tasks) < 2:
             raise ValueError("--next-task needs num-tasks of at least 2")
         tasks[1] = args.next_task
+    if args.anchor_task is not None and args.next_task is not None and args.anchor_task == args.next_task:
+        raise ValueError("anchor task and next task must differ")
     return tasks
 
 
@@ -579,6 +585,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--num-envs", type=int, default=128)
     parser.add_argument("--num-tasks", type=int, default=None)
+    parser.add_argument(
+        "--anchor-task",
+        default=None,
+        help="Use this environment as task 0 instead of the first task of the sequence.",
+    )
     parser.add_argument(
         "--next-task",
         default=None,
