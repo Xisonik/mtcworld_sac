@@ -1,0 +1,342 @@
+#!/usr/bin/env python3
+"""Coarse-to-fine lambda search for three continual penalties.
+
+First three CW10 tasks, 600k environment steps each, leave a task when its
+test success reaches 0.8. Seed 0. Methods: synaptic intelligence, MAS, EWC.
+
+Stage 1 measures 0.0005, 0.05, 1 and 10. Two later stages measure the still
+unmeasured neighbors of the current best on the full grid. A lambda already
+saved with three matrix rows is not trained again.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+REPO = Path(__file__).resolve().parents[1]
+PYTHON = Path("/home/xiso/miniconda3/envs/mujoco_env/bin/python")
+LOCK = REPO / "queues" / ".run_queue.lock"
+MOSCOW = ZoneInfo("Europe/Moscow")
+
+METHODS = ("si", "mas", "ewc")
+GRID = (
+    "0.0001",
+    "0.0005",
+    "0.001",
+    "0.005",
+    "0.01",
+    "0.05",
+    "0.1",
+    "0.5",
+    "1",
+    "5",
+    "10",
+)
+COARSE = ("0.0005", "0.05", "1", "10")
+REFINEMENTS = 2
+CLOSE = 0.05
+MAX_RUNS = 10
+TASKS = 3
+
+
+def now() -> str:
+    return datetime.now(MOSCOW).isoformat(timespec="seconds")
+
+
+def stamp() -> str:
+    return datetime.now(MOSCOW).strftime("%Y%m%d_%H%M%S")
+
+
+def token(coef: str) -> str:
+    return coef.replace(".", "p")
+
+
+def log_dir(method: str, coef: str) -> Path:
+    return Path("runs") / f"cw10_lambda_{method}_seed0_{token(coef)}"
+
+
+def say(log, text: str) -> None:
+    line = text if text.endswith("\n") else text + "\n"
+    sys.stdout.write(line)
+    sys.stdout.flush()
+    log.write(line)
+    log.flush()
+
+
+def acquire_lock() -> None:
+    LOCK.parent.mkdir(parents=True, exist_ok=True)
+    if LOCK.exists():
+        text = LOCK.read_text().strip()
+        pid = int(text) if text.isdigit() else None
+        if pid is not None and Path(f"/proc/{pid}").exists():
+            raise SystemExit(f"another queue is already running, pid {pid}")
+    LOCK.write_text(str(os.getpid()))
+
+
+def release_lock() -> None:
+    if LOCK.exists() and LOCK.read_text().strip() == str(os.getpid()):
+        LOCK.unlink()
+
+
+def child_env() -> dict[str, str]:
+    env = os.environ.copy()
+    env.pop("JAX_PLATFORMS", None)
+    env.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
+    env.setdefault("XLA_PYTHON_CLIENT_ALLOCATOR", "platform")
+    return env
+
+
+def read_metrics(path: Path) -> dict | None:
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text())
+    except json.JSONDecodeError:
+        return None
+    matrix = data.get("matrix") or []
+    if len(matrix) != TASKS or any(len(row) != TASKS for row in matrix):
+        return None
+    scores = data.get("scores") or {}
+    performance = scores.get("average_performance")
+    if performance is None:
+        performance = sum(matrix[-1]) / len(matrix[-1])
+    return {
+        "average_performance": round(float(performance), 4),
+        "forgetting": scores.get("forgetting"),
+        "final_success": [round(float(value), 4) for value in matrix[-1]],
+        "end_of_training": [
+            round(float(value), 4) for value in scores.get("end_of_training_success", [])
+        ],
+        "task_stops": data.get("task_stops") or [],
+    }
+
+
+def best_coef(scores: dict[str, float]) -> str | None:
+    usable = {coef: value for coef, value in scores.items() if value is not None}
+    if not usable:
+        return None
+    return max(usable, key=lambda coef: (usable[coef], float(coef)))
+
+
+def operating_coef(scores: dict[str, float]) -> str | None:
+    """Strongest lambda that stays within CLOSE of the best score."""
+    center = best_coef(scores)
+    if center is None:
+        return None
+    best = scores[center]
+    near = [coef for coef, value in scores.items() if value is not None and best - value <= CLOSE]
+    return max(near, key=float)
+
+
+def neighbors(coef: str) -> list[str]:
+    index = GRID.index(coef)
+    found = []
+    if index > 0:
+        found.append(GRID[index - 1])
+    if index + 1 < len(GRID):
+        found.append(GRID[index + 1])
+    return found
+
+
+def refinement(scores: dict[str, float], pass_index: int) -> list[str]:
+    center = best_coef(scores)
+    if center is None:
+        return []
+    best = scores[center]
+    if pass_index == 1:
+        centers = [
+            coef
+            for coef, value in scores.items()
+            if value is not None and best - value <= CLOSE
+        ]
+    else:
+        centers = [center]
+    todo = []
+    for coef in centers:
+        for other in neighbors(coef):
+            if other not in scores and other not in todo:
+                todo.append(other)
+    return todo
+
+
+def train_one(method: str, coef: str, log) -> dict:
+    directory = log_dir(method, coef)
+    metrics_path = REPO / directory / "metrics.json"
+    saved = read_metrics(metrics_path)
+    if saved is not None:
+        say(log, f"уже есть {method} λ={coef}  P={saved['average_performance']:.3f}")
+        return {"coef": coef, "skipped": True, "exit_code": 0, **saved}
+
+    comment = f"lambda-{method}-{token(coef)}"
+    argv = [
+        str(PYTHON),
+        "-u",
+        "train_reg.py",
+        "--tasks",
+        "CW10",
+        "--num-tasks",
+        str(TASKS),
+        "--regularizer",
+        method,
+        "--seed",
+        "0",
+        "--reg-coef",
+        coef,
+        "--steps-per-task",
+        "600000",
+        "--success-stop",
+        "0.8",
+        "--solve-steps",
+        "0",
+        "--eval-episodes",
+        "20",
+        "--log-every",
+        "20000",
+        "--log-dir",
+        str(directory),
+        "--comment",
+        comment,
+    ]
+    say(log, f"\n===== {now()}  {method} λ={coef} =====")
+    say(log, "$ " + " ".join(argv))
+    started = time.monotonic()
+    process = subprocess.Popen(
+        argv,
+        cwd=REPO,
+        env=child_env(),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        bufsize=1,
+    )
+    assert process.stdout is not None
+    for line in process.stdout:
+        sys.stdout.write(line)
+        sys.stdout.flush()
+        log.write(line)
+        log.flush()
+    code = process.wait()
+    seconds = round(time.monotonic() - started, 1)
+    saved = read_metrics(metrics_path)
+    say(log, f"===== exit {code}  {seconds}s  {method} λ={coef} =====")
+    row = {
+        "coef": coef,
+        "skipped": False,
+        "exit_code": code,
+        "seconds": seconds,
+        "log_dir": str(directory),
+    }
+    if saved is None:
+        row["average_performance"] = None
+        say(log, f"нет матрицы из {TASKS} задач")
+        return row
+    row.update(saved)
+    say(log, f"P {saved['average_performance']:.3f}  финал {saved['final_success']}")
+    return row
+
+
+def dump(path: Path, payload: dict) -> None:
+    path.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
+
+
+def summarize_method(log, method: str, rows: list[dict]) -> None:
+    scores = {
+        row["coef"]: row.get("average_performance")
+        for row in rows
+        if row.get("average_performance") is not None
+    }
+    say(log, f"\n{method}")
+    for coef in GRID:
+        if coef not in scores:
+            continue
+        row = next(item for item in rows if item["coef"] == coef)
+        final = " ".join(f"{value:.2f}" for value in row.get("final_success") or [])
+        say(log, f"  λ={coef:<7}  P={scores[coef]:.3f}  финал {final}")
+    chosen = operating_coef(scores)
+    peak = best_coef(scores)
+    if chosen is None:
+        say(log, "  около оптимума нет: ни один прогон не дал матрицу")
+        return
+    say(
+        log,
+        f"  лучший средний успех λ={peak} P={scores[peak]:.3f}; "
+        f"самый сильный в пределах {CLOSE:.2f}: λ={chosen} P={scores[chosen]:.3f}",
+    )
+
+
+def search_method(method: str, log, summary_path: Path, payload: dict) -> None:
+    rows: list[dict] = []
+    scores: dict[str, float | None] = {}
+    batches = [list(COARSE)]
+    for pass_index, batch in enumerate(batches):
+        if len(rows) >= MAX_RUNS:
+            break
+        say(log, f"\n{method}  этап {pass_index + 1}: {', '.join(batch)}")
+        for coef in batch:
+            if len(rows) >= MAX_RUNS:
+                say(log, f"достигнут предел {MAX_RUNS} прогонов на метод")
+                break
+            row = train_one(method, coef, log)
+            rows.append(row)
+            scores[coef] = row.get("average_performance")
+            payload["methods"][method] = rows
+            dump(summary_path, payload)
+        if pass_index >= REFINEMENTS:
+            break
+        nxt = refinement(
+            {coef: value for coef, value in scores.items() if value is not None},
+            pass_index + 1,
+        )
+        if not nxt:
+            say(log, f"{method}: соседей для уточнения нет")
+            break
+        room = MAX_RUNS - len(rows)
+        batches.append(nxt[:room])
+    summarize_method(log, method, rows)
+
+
+def main() -> None:
+    acquire_lock()
+    name = stamp()
+    log_path = REPO / "queues" / f"lambda_search_{name}.log"
+    summary_path = REPO / "queues" / f"lambda_search_{name}.json"
+    payload = {
+        "created": now(),
+        "tasks": TASKS,
+        "steps_per_task": 600_000,
+        "success_stop": 0.8,
+        "seed": 0,
+        "coarse": list(COARSE),
+        "grid": list(GRID),
+        "method_order": list(METHODS),
+        "methods": {},
+    }
+    try:
+        with log_path.open("w", encoding="utf-8") as log:
+            say(log, f"поиск лямбды  {now()}")
+            say(log, f"журнал {log_path}")
+            say(log, f"сводка {summary_path}")
+            say(
+                log,
+                "CW10, первые 3 задачи, 600000 шагов, стоп задачи при тестовом успехе 0.8, "
+                "сид 0. Сначала 0.0005 0.05 1 10, потом соседи по сетке.",
+            )
+            for method in METHODS:
+                search_method(method, log, summary_path, payload)
+            say(log, "\n===== итог =====")
+            for method in METHODS:
+                summarize_method(log, method, payload["methods"].get(method, []))
+            say(log, f"сводка {summary_path}")
+    finally:
+        release_lock()
+
+
+if __name__ == "__main__":
+    main()
