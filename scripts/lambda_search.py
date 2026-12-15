@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import subprocess
 import sys
@@ -162,6 +163,52 @@ def neighbors(coef: str) -> list[str]:
     return found
 
 
+def winning_segment(scores: dict[str, float], coarse: tuple[str, ...]) -> tuple[str, str] | None:
+    """Interval from the best coarse lambda to the better adjacent one."""
+    ordered = tuple(sorted(coarse, key=float))
+    usable = {coef: scores[coef] for coef in ordered if scores.get(coef) is not None}
+    if len(usable) < 2:
+        return None
+    best = max(usable, key=lambda coef: (usable[coef], float(coef)))
+    index = ordered.index(best)
+    adjacent = []
+    if index > 0 and ordered[index - 1] in usable:
+        adjacent.append(ordered[index - 1])
+    if index + 1 < len(ordered) and ordered[index + 1] in usable:
+        adjacent.append(ordered[index + 1])
+    if not adjacent:
+        return None
+    other = max(adjacent, key=lambda coef: (usable[coef], float(coef)))
+    return tuple(sorted((best, other), key=float))
+
+
+def between_points(lo: str, hi: str, count: int, taken: set[str]) -> list[str]:
+    """Two probes inside (lo, hi), on the grid when a grid point is close."""
+    left, right = sorted((float(lo), float(hi)))
+    log_left, log_right = math.log10(left), math.log10(right)
+    chosen: list[str] = []
+    for step in range(1, count + 1):
+        target = 10 ** (log_left + (log_right - log_left) * step / (count + 1))
+        inside = [
+            item
+            for item in GRID
+            if left < float(item) < right and item not in taken and item not in chosen
+        ]
+        pick = None
+        if inside:
+            nearest = min(inside, key=lambda item: abs(math.log10(float(item)) - math.log10(target)))
+            if abs(math.log10(float(nearest)) - math.log10(target)) <= math.log10(2):
+                pick = nearest
+        if pick is None:
+            pick = f"{target:.1g}"
+            if not (left < float(pick) < right) or pick in taken or pick in chosen:
+                pick = f"{target:.2g}"
+        if pick in taken or pick in chosen or not (left < float(pick) < right):
+            continue
+        chosen.append(pick)
+    return chosen
+
+
 def refinement(scores: dict[str, float], pass_index: int) -> list[str]:
     center = best_coef(scores)
     if center is None:
@@ -270,9 +317,7 @@ def summarize_method(log, method: str, rows: list[dict]) -> None:
         if row.get("average_performance") is not None
     }
     say(log, f"\n{method}")
-    for coef in GRID:
-        if coef not in scores:
-            continue
+    for coef in sorted(scores, key=float):
         row = next(item for item in rows if item["coef"] == coef)
         final = " ".join(f"{value:.2f}" for value in row.get("final_success") or [])
         say(log, f"  λ={coef:<7}  P={scores[coef]:.3f}  финал {final}")
@@ -296,6 +341,7 @@ def search_method(
     coarse: tuple[str, ...],
     refinements: int,
     max_runs: int,
+    between: int,
 ) -> None:
     rows: list[dict] = []
     scores: dict[str, float | None] = {}
@@ -313,6 +359,20 @@ def search_method(
             scores[coef] = row.get("average_performance")
             payload["methods"][method] = rows
             dump(summary_path, payload)
+        if between and pass_index == 0:
+            segment = winning_segment(
+                {coef: value for coef, value in scores.items() if value is not None},
+                coarse,
+            )
+            nxt = []
+            if segment is not None:
+                nxt = between_points(segment[0], segment[1], between, set(scores))
+                say(log, f"{method}: участок {segment[0]} … {segment[1]}, внутри {', '.join(nxt) or '—'}")
+            if not nxt:
+                say(log, f"{method}: внутри участка запускать нечего")
+                break
+            batches.append(nxt[: max_runs - len(rows)])
+            continue
         if pass_index >= refinements:
             break
         nxt = refinement(
@@ -332,6 +392,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--methods", default=",".join(METHODS), help="Comma-separated regularizer names")
     parser.add_argument("--coefs", default=",".join(COARSE), help="Comma-separated lambdas for the first stage")
     parser.add_argument("--refinements", type=int, default=REFINEMENTS)
+    parser.add_argument("--between", type=int, default=0, help="After the coarse stage, run this many lambdas inside the winning interval")
     parser.add_argument("--max-runs", type=int, default=MAX_RUNS)
     args = parser.parse_args()
     args.methods = tuple(part.strip() for part in args.methods.split(",") if part.strip())
@@ -344,8 +405,8 @@ def parse_args() -> argparse.Namespace:
         raise SystemExit(f"unknown regularizer: {', '.join(unknown_method)}")
     if not args.methods or not args.coefs:
         raise SystemExit("need at least one method and one lambda")
-    if args.max_runs < 1 or args.refinements < 0:
-        raise SystemExit("max-runs must be positive and refinements must be zero or more")
+    if args.max_runs < 1 or args.refinements < 0 or args.between < 0:
+        raise SystemExit("max-runs must be positive; refinements and between must be zero or more")
     return args
 
 
@@ -363,6 +424,7 @@ def main() -> None:
         "seed": 0,
         "coarse": list(args.coefs),
         "refinements": args.refinements,
+        "between": args.between,
         "max_runs": args.max_runs,
         "grid": list(GRID),
         "method_order": list(args.methods),
@@ -376,8 +438,10 @@ def main() -> None:
             say(
                 log,
                 "CW10, первые 3 задачи, 600000 шагов, стоп задачи при тестовом успехе 0.8, "
-                f"сид 0. Лямбды: {' '.join(args.coefs)}. Уточнений: {args.refinements}.",
+                f"сид 0. Сначала {' '.join(args.coefs)}.",
             )
+            if args.between:
+                say(log, f"Потом {args.between} лямбды внутри участка между лучшей и соседней.")
             for method in args.methods:
                 search_method(
                     method,
@@ -387,6 +451,7 @@ def main() -> None:
                     args.coefs,
                     args.refinements,
                     args.max_runs,
+                    args.between,
                 )
             say(log, "\n===== итог =====")
             for method in args.methods:
