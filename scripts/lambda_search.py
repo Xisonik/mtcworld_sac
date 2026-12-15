@@ -11,6 +11,7 @@ saved with three matrix rows is not trained again.
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import subprocess
@@ -26,6 +27,22 @@ LOCK = REPO / "queues" / ".run_queue.lock"
 MOSCOW = ZoneInfo("Europe/Moscow")
 
 METHODS = ("si", "mas", "ewc")
+KNOWN = METHODS + (
+    "l2",
+    "vcl",
+    "online-ewc",
+    "l2-init",
+    "weight-decay",
+    "bc",
+    "policy-kl",
+    "value-clone",
+    "feature-distill",
+    "feature-replay",
+    "parseval",
+    "dyn-isometry",
+    "policy-churn",
+    "value-churn",
+)
 GRID = (
     "0.0001",
     "0.0005",
@@ -271,24 +288,32 @@ def summarize_method(log, method: str, rows: list[dict]) -> None:
     )
 
 
-def search_method(method: str, log, summary_path: Path, payload: dict) -> None:
+def search_method(
+    method: str,
+    log,
+    summary_path: Path,
+    payload: dict,
+    coarse: tuple[str, ...],
+    refinements: int,
+    max_runs: int,
+) -> None:
     rows: list[dict] = []
     scores: dict[str, float | None] = {}
-    batches = [list(COARSE)]
+    batches = [list(coarse)]
     for pass_index, batch in enumerate(batches):
-        if len(rows) >= MAX_RUNS:
+        if len(rows) >= max_runs:
             break
         say(log, f"\n{method}  этап {pass_index + 1}: {', '.join(batch)}")
         for coef in batch:
-            if len(rows) >= MAX_RUNS:
-                say(log, f"достигнут предел {MAX_RUNS} прогонов на метод")
+            if len(rows) >= max_runs:
+                say(log, f"достигнут предел {max_runs} прогонов на метод")
                 break
             row = train_one(method, coef, log)
             rows.append(row)
             scores[coef] = row.get("average_performance")
             payload["methods"][method] = rows
             dump(summary_path, payload)
-        if pass_index >= REFINEMENTS:
+        if pass_index >= refinements:
             break
         nxt = refinement(
             {coef: value for coef, value in scores.items() if value is not None},
@@ -297,12 +322,35 @@ def search_method(method: str, log, summary_path: Path, payload: dict) -> None:
         if not nxt:
             say(log, f"{method}: соседей для уточнения нет")
             break
-        room = MAX_RUNS - len(rows)
+        room = max_runs - len(rows)
         batches.append(nxt[:room])
     summarize_method(log, method, rows)
 
 
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Coarse lambda search on the first three CW10 tasks")
+    parser.add_argument("--methods", default=",".join(METHODS), help="Comma-separated regularizer names")
+    parser.add_argument("--coefs", default=",".join(COARSE), help="Comma-separated lambdas for the first stage")
+    parser.add_argument("--refinements", type=int, default=REFINEMENTS)
+    parser.add_argument("--max-runs", type=int, default=MAX_RUNS)
+    args = parser.parse_args()
+    args.methods = tuple(part.strip() for part in args.methods.split(",") if part.strip())
+    args.coefs = tuple(part.strip() for part in args.coefs.split(",") if part.strip())
+    unknown_coef = [name for name in args.coefs if name not in GRID]
+    unknown_method = [name for name in args.methods if name not in KNOWN]
+    if unknown_coef:
+        raise SystemExit(f"lambda not on the grid: {', '.join(unknown_coef)}")
+    if unknown_method:
+        raise SystemExit(f"unknown regularizer: {', '.join(unknown_method)}")
+    if not args.methods or not args.coefs:
+        raise SystemExit("need at least one method and one lambda")
+    if args.max_runs < 1 or args.refinements < 0:
+        raise SystemExit("max-runs must be positive and refinements must be zero or more")
+    return args
+
+
 def main() -> None:
+    args = parse_args()
     acquire_lock()
     name = stamp()
     log_path = REPO / "queues" / f"lambda_search_{name}.log"
@@ -313,9 +361,11 @@ def main() -> None:
         "steps_per_task": 600_000,
         "success_stop": 0.8,
         "seed": 0,
-        "coarse": list(COARSE),
+        "coarse": list(args.coefs),
+        "refinements": args.refinements,
+        "max_runs": args.max_runs,
         "grid": list(GRID),
-        "method_order": list(METHODS),
+        "method_order": list(args.methods),
         "methods": {},
     }
     try:
@@ -326,12 +376,20 @@ def main() -> None:
             say(
                 log,
                 "CW10, первые 3 задачи, 600000 шагов, стоп задачи при тестовом успехе 0.8, "
-                "сид 0. Сначала 0.0005 0.05 1 10, потом соседи по сетке.",
+                f"сид 0. Лямбды: {' '.join(args.coefs)}. Уточнений: {args.refinements}.",
             )
-            for method in METHODS:
-                search_method(method, log, summary_path, payload)
+            for method in args.methods:
+                search_method(
+                    method,
+                    log,
+                    summary_path,
+                    payload,
+                    args.coefs,
+                    args.refinements,
+                    args.max_runs,
+                )
             say(log, "\n===== итог =====")
-            for method in METHODS:
+            for method in args.methods:
                 summarize_method(log, method, payload["methods"].get(method, []))
             say(log, f"сводка {summary_path}")
     finally:
