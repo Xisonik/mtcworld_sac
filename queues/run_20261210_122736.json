@@ -1,0 +1,25 @@
+{
+  "created": "2026-12-10T12:27:36+03:00",
+  "runs": [
+    {
+      "name": "finetune CW10 seed 0",
+      "algorithm": "finetune",
+      "tasks": "CW10",
+      "seed": 0,
+      "comment": "finetune.seed0",
+      "argv": [
+        "train.py",
+        "--seed",
+        "0",
+        "--tasks",
+        "CW10",
+        "--cl-method",
+        "finetune",
+        "--log-dir",
+        "runs/cw10_finetune_seed0",
+        "--comment",
+        "finetune.seed0"
+      ]
+    }
+  ]
+}

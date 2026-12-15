@@ -1,0 +1,24 @@
+cw_sac/regularize.py, строки 190–211
+
+  190  def weighted_sq(tree, anchor, weight):
+  191      def one(value, origin, scale):
+  192          return jnp.sum(scale * jnp.square(value - origin))
+  193  
+  194      total = jnp.float32(0.0)
+  195      for leaf in jax.tree.leaves(jax.tree.map(one, tree, anchor, weight)):
+  196          total = total + leaf
+  197      return total
+  198  
+  199  
+  200  def plain_sq(tree, anchor):
+  201      def one(value, origin):
+  202          return jnp.sum(jnp.square(value - origin))
+  203  
+  204      total = jnp.float32(0.0)
+  205      for leaf in jax.tree.leaves(jax.tree.map(one, tree, anchor)):
+  206          total = total + leaf
+  207      return total
+  208  
+  209  
+  210  def _previous(pack, value):
+  211      return jnp.where(pack.has_previous, value, jnp.float32(0.0))

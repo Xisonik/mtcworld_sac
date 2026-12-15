@@ -1,0 +1,12 @@
+[submodule "RECALL"]
+	path = RECALL
+	url = https://github.com/Sweety-dm/RECALL.git
+[submodule "WAVE"]
+	path = WAVE
+	url = https://github.com/ggtz/WAVE.git
+[submodule "third_party/git-re-basin"]
+	path = third_party/git-re-basin
+	url = https://github.com/samuela/git-re-basin.git
+[submodule "third_party/svcca"]
+	path = third_party/svcca
+	url = https://github.com/google/svcca.git

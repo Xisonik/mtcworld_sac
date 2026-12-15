@@ -1,0 +1,10 @@
+cw_sac/regularize.py, строки 763–770
+
+  763      def _accumulate_si(self, pack: RegPack, grads: Params, before: Params, after: Params) -> RegPack:
+  764          def one(omega, grad, old, new):
+  765              return omega - grad * (new - old)
+  766  
+  767          return pack._replace(
+  768              si_actor=jax.tree.map(one, pack.si_actor, grads.actor, before.actor, after.actor),
+  769              si_critic1=jax.tree.map(one, pack.si_critic1, grads.critic1, before.critic1, after.critic1),
+  770              si_critic2=jax.tree.map(one, pack.si_critic2, grads.critic2, before.critic2, after.critic2),

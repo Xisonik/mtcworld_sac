@@ -145,15 +145,13 @@ def _release_gpu(held: dict) -> None:
     held.clear()
     jax.clear_caches()
     gc.collect()
-    # Graphs are keyed by buffer address and kept in a process-wide registry.
-    # Deleting the env does not drop them; each task otherwise adds another set.
-    from mujoco.mjx.third_party.warp._src.jax_experimental.ffi import (
-        clear_jax_callable_graph_cache,
-    )
-
-    clear_jax_callable_graph_cache()
-    gc.collect()
+    # Graphs are keyed by buffer address and kept in Warp's process-wide
+    # registry. Deleting the env does not drop them; each task otherwise
+    # adds another set. MuJoCo 3.16 registers them through warp.jax_callable.
     import warp as wp
+
+    wp.clear_jax_callable_graph_cache()
+    gc.collect()
 
     if not wp.is_cuda_available():
         return

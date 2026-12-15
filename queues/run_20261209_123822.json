@@ -1,0 +1,50 @@
+{
+  "created": "2026-12-09T12:38:22+03:00",
+  "runs": [
+    {
+      "name": "l2 CW10 seed 0 refix",
+      "algorithm": "reg",
+      "tasks": "CW10",
+      "seed": 0,
+      "comment": "reg:l2.refix",
+      "argv": [
+        "train_reg.py",
+        "--seed", "0",
+        "--tasks", "CW10",
+        "--regularizer", "l2",
+        "--log-dir", "runs/cw10_reg_l2_seed0_refix",
+        "--comment", "reg:l2.refix"
+      ]
+    },
+    {
+      "name": "online-ewc CW10 seed 0 refix",
+      "algorithm": "reg",
+      "tasks": "CW10",
+      "seed": 0,
+      "comment": "reg:online-ewc.refix",
+      "argv": [
+        "train_reg.py",
+        "--seed", "0",
+        "--tasks", "CW10",
+        "--regularizer", "online-ewc",
+        "--log-dir", "runs/cw10_reg_online-ewc_seed0_refix",
+        "--comment", "reg:online-ewc.refix"
+      ]
+    },
+    {
+      "name": "ewc CW10 seed 0 refix",
+      "algorithm": "reg",
+      "tasks": "CW10",
+      "seed": 0,
+      "comment": "reg:ewc.refix",
+      "argv": [
+        "train_reg.py",
+        "--seed", "0",
+        "--tasks", "CW10",
+        "--regularizer", "ewc",
+        "--log-dir", "runs/cw10_reg_ewc_seed0_refix",
+        "--comment", "reg:ewc.refix"
+      ]
+    }
+  ]
+}

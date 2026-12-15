@@ -1,0 +1,26 @@
+cw_sac/regularize.py, строки 256–279
+
+  256  def _fill_mean(values: jax.Array) -> jax.Array:
+  257      values = jnp.asarray(values)
+  258      mean = jnp.mean(values).astype(values.dtype)
+  259      return jnp.full(values.shape, mean)
+  260  
+  261  
+  262  def flatten_actor_importance(pack: RegPack, regularizer: str) -> RegPack:
+  263      """Replace actor importance with its per-tensor mean. The sum is unchanged.
+  264  
+  265      EWC flattens only the task-0 Fisher inside each tensor. SI and MAS flatten
+  266      ``imp_actor``. The anchor and critic importance stay as they were.
+  267      """
+  268      if regularizer == "ewc":
+  269          leaves, treedef = jax.tree.flatten(pack.ewc_fisher)
+  270          filled = []
+  271          for leaf in leaves:
+  272              leaf = jnp.asarray(leaf)
+  273              if leaf.ndim < 1:
+  274                  raise ValueError("EWC Fisher leaf has no task axis")
+  275              filled.append(leaf.at[0].set(_fill_mean(leaf[0])))
+  276          return pack._replace(ewc_fisher=jax.tree.unflatten(treedef, filled))
+  277      if regularizer in ("si", "mas"):
+  278          return pack._replace(imp_actor=jax.tree.map(_fill_mean, pack.imp_actor))
+  279      raise ValueError(f"--flatten-importance supports si, mas, and ewc, not {regularizer}")

@@ -1,0 +1,27 @@
+cw_sac/agent.py, строки 205–229
+
+  205          def actor_loss(actor_params):
+  206              pi, logp = sample(actor_params, obs, rng_pi)
+  207              q1 = self.critic.apply(params.critic1, obs, pi)
+  208              q2 = self.critic.apply(params.critic2, obs, pi)
+  209              alpha = jax.lax.stop_gradient(jnp.exp(alpha_per(params.log_alpha)))
+  210              sac_loss = jnp.mean(alpha * logp - jnp.minimum(q1, q2))
+  211              penalty = self.policy_penalty(actor_params, task_idx, pack)
+  212              return sac_loss + penalty, (sac_loss, logp, penalty)
+  213  
+  214          def critic_loss(critic_params: Critics):
+  215              pi_next, logp_next = sample(params.actor, next_obs, rng_next)
+  216              tq1 = self.critic.apply(targets.critic1, next_obs, pi_next)
+  217              tq2 = self.critic.apply(targets.critic2, next_obs, pi_next)
+  218              alpha = jax.lax.stop_gradient(jnp.exp(alpha_per(params.log_alpha)))
+  219              backup = jax.lax.stop_gradient(
+  220                  reward
+  221                  + self.gamma
+  222                  * (1.0 - done)
+  223                  * (jnp.minimum(tq1, tq2) - alpha * logp_next)
+  224              )
+  225              q1 = self.critic.apply(critic_params.critic1, obs, action)
+  226              q2 = self.critic.apply(critic_params.critic2, obs, action)
+  227              q1_loss = 0.5 * jnp.mean((q1 - backup) ** 2)
+  228              q2_loss = 0.5 * jnp.mean((q2 - backup) ** 2)
+  229              return q1_loss + q2_loss, (q1_loss, q2_loss)

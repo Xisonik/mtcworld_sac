@@ -1,0 +1,77 @@
+cw_sac/regularize.py, строки 627–701
+
+  627      def update(
+  628          self,
+  629          params: Params,
+  630          targets: Targets,
+  631          opt_state,
+  632          batch: dict,
+  633          rng: jax.Array,
+  634          task_idx,
+  635          pack: RegPack,
+  636          ref: dict,
+  637      ):
+  638          rng_pi, rng_next, rng_aux = jax.random.split(rng, 3)
+  639          before = params
+  640          sac_grads = None
+  641          if self.use_si:
+  642              sac_actor = jax.grad(lambda actor: self._actor_sac(actor, before, batch, rng_pi)[0])(before.actor)
+  643              if self.regularize_critic:
+  644                  sac_box = jax.grad(
+  645                      lambda box: self._critic_sac(box, before, targets, batch, rng_next)[0]
+  646                  )(Critics(before.critic1, before.critic2))
+  647              else:
+  648                  sac_box = Critics(_zeros_like(before.critic1), _zeros_like(before.critic2))
+  649              sac_grads = Params(
+  650                  actor=sac_actor,
+  651                  critic1=sac_box.critic1,
+  652                  critic2=sac_box.critic2,
+  653                  log_alpha=jnp.zeros_like(before.log_alpha),
+  654              )
+  655  
+  656          def actor_loss(actor_params):
+  657              sac_loss, logp = self._actor_sac(actor_params, params, batch, rng_pi)
+  658              penalty = self.actor_penalty(
+  659                  actor_params, params, targets, batch, ref, pack, rng_pi, rng_aux, task_idx
+  660              )
+  661              return sac_loss + penalty, (sac_loss, logp, penalty)
+  662  
+  663          def critic_loss(box: Critics):
+  664              sac_loss, q1_loss, q2_loss = self._critic_sac(box, params, targets, batch, rng_next)
+  665              penalty = self.critic_penalty(
+  666                  box, params, targets, batch, ref, pack, rng_next, rng_aux, task_idx
+  667              )
+  668              return sac_loss + penalty, (q1_loss, q2_loss, penalty)
+  669  
+  670          actor_grads, (pi_loss, logp, actor_reg) = jax.grad(actor_loss, has_aux=True)(params.actor)
+  671          diag = None
+  672          if self.records_diag:
+  673              diag = self._actor_diag(
+  674                  params,
+  675                  targets,
+  676                  batch,
+  677                  ref,
+  678                  pack,
+  679                  rng_pi,
+  680                  rng_aux,
+  681                  task_idx,
+  682                  actor_grads,
+  683                  sac_grads,
+  684                  actor_reg,
+  685              )
+  686          critic_grads, (q1_loss, q2_loss, critic_reg) = jax.grad(critic_loss, has_aux=True)(
+  687              Critics(params.critic1, params.critic2)
+  688          )
+  689  
+  690          def alpha_only(log_alpha):
+  691              per = self._alpha(log_alpha, batch["obs"])
+  692              sac = -jnp.mean(per * jax.lax.stop_gradient(logp + self.target_entropy))
+  693              extra = self.alpha_penalty(log_alpha, pack, task_idx)
+  694              return sac + extra, extra
+  695  
+  696          (alpha_total, alpha_reg), alpha_grads = jax.value_and_grad(alpha_only, has_aux=True)(
+  697              params.log_alpha
+  698          )
+  699          alpha_loss = alpha_total - alpha_reg
+  700          grads = Params(
+  701              actor=actor_grads,

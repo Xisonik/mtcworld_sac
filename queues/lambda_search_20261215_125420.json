@@ -1,0 +1,938 @@
+{
+  "created": "2026-12-15T12:54:20+03:00",
+  "tasks": 3,
+  "steps_per_task": 600000,
+  "success_stop": 0.8,
+  "seed": 0,
+  "coarse": [
+    "0.0005",
+    "1",
+    "10"
+  ],
+  "refinements": 0,
+  "between": 2,
+  "max_runs": 5,
+  "grid": [
+    "0.0001",
+    "0.0005",
+    "0.001",
+    "0.005",
+    "0.01",
+    "0.05",
+    "0.1",
+    "0.5",
+    "1",
+    "5",
+    "10"
+  ],
+  "method_order": [
+    "l2",
+    "vcl",
+    "online-ewc",
+    "l2-init",
+    "weight-decay",
+    "bc",
+    "policy-kl",
+    "value-clone",
+    "feature-distill",
+    "feature-replay",
+    "parseval",
+    "dyn-isometry",
+    "policy-churn",
+    "value-churn"
+  ],
+  "methods": {
+    "l2": [
+      {
+        "coef": "0.0005",
+        "skipped": false,
+        "exit_code": 0,
+        "seconds": 559.3,
+        "log_dir": "runs/cw10_lambda_l2_seed0_0p0005",
+        "average_performance": 0.3333,
+        "forgetting": 0.550000011920929,
+        "final_success": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "end_of_training": [
+          0.8,
+          0.85,
+          1.0
+        ],
+        "task_stops": [
+          {
+            "task": "hammer-v3",
+            "task_index": 0,
+            "steps": 486400,
+            "reason": "success",
+            "test_success": 0.9
+          },
+          {
+            "task": "push-wall-v3",
+            "task_index": 1,
+            "steps": 384000,
+            "reason": "success",
+            "test_success": 0.95
+          },
+          {
+            "task": "faucet-close-v3",
+            "task_index": 2,
+            "steps": 51200,
+            "reason": "success",
+            "test_success": 0.95
+          }
+        ]
+      },
+      {
+        "coef": "1",
+        "skipped": false,
+        "exit_code": 0,
+        "seconds": 571.2,
+        "log_dir": "runs/cw10_lambda_l2_seed0_1",
+        "average_performance": 0.3333,
+        "forgetting": 0.14999999602635702,
+        "final_success": [
+          0.3,
+          0.0,
+          0.7
+        ],
+        "end_of_training": [
+          0.75,
+          0.0,
+          0.7
+        ],
+        "task_stops": [
+          {
+            "task": "hammer-v3",
+            "task_index": 0,
+            "steps": 230400,
+            "reason": "success",
+            "test_success": 0.9
+          },
+          {
+            "task": "push-wall-v3",
+            "task_index": 1,
+            "steps": 601600,
+            "reason": "budget",
+            "test_success": 0.0
+          },
+          {
+            "task": "faucet-close-v3",
+            "task_index": 2,
+            "steps": 128000,
+            "reason": "success",
+            "test_success": 0.8
+          }
+        ]
+      },
+      {
+        "coef": "10",
+        "skipped": false,
+        "exit_code": 0,
+        "seconds": 616.2,
+        "log_dir": "runs/cw10_lambda_l2_seed0_10",
+        "average_performance": 0.5833,
+        "forgetting": 0.0333333412806193,
+        "final_success": [
+          0.75,
+          0.0,
+          1.0
+        ],
+        "end_of_training": [
+          0.85,
+          0.0,
+          1.0
+        ],
+        "task_stops": [
+          {
+            "task": "hammer-v3",
+            "task_index": 0,
+            "steps": 409600,
+            "reason": "success",
+            "test_success": 0.9
+          },
+          {
+            "task": "push-wall-v3",
+            "task_index": 1,
+            "steps": 601600,
+            "reason": "budget",
+            "test_success": 0.0
+          },
+          {
+            "task": "faucet-close-v3",
+            "task_index": 2,
+            "steps": 76800,
+            "reason": "success",
+            "test_success": 1.0
+          }
+        ]
+      },
+      {
+        "coef": "2",
+        "skipped": false,
+        "exit_code": 0,
+        "seconds": 725.6,
+        "log_dir": "runs/cw10_lambda_l2_seed0_2",
+        "average_performance": 0.6333,
+        "forgetting": -0.0666666825612386,
+        "final_success": [
+          0.9,
+          0.0,
+          1.0
+        ],
+        "end_of_training": [
+          0.7,
+          0.0,
+          1.0
+        ],
+        "task_stops": [
+          {
+            "task": "hammer-v3",
+            "task_index": 0,
+            "steps": 601600,
+            "reason": "budget",
+            "test_success": 0.45
+          },
+          {
+            "task": "push-wall-v3",
+            "task_index": 1,
+            "steps": 601600,
+            "reason": "budget",
+            "test_success": 0.0
+          },
+          {
+            "task": "faucet-close-v3",
+            "task_index": 2,
+            "steps": 76800,
+            "reason": "success",
+            "test_success": 1.0
+          }
+        ]
+      },
+      {
+        "coef": "5",
+        "skipped": false,
+        "exit_code": 0,
+        "seconds": 607.3,
+        "log_dir": "runs/cw10_lambda_l2_seed0_5",
+        "average_performance": 0.5667,
+        "forgetting": 0.06666666269302368,
+        "final_success": [
+          0.75,
+          0.0,
+          0.95
+        ],
+        "end_of_training": [
+          0.95,
+          0.0,
+          0.95
+        ],
+        "task_stops": [
+          {
+            "task": "hammer-v3",
+            "task_index": 0,
+            "steps": 409600,
+            "reason": "success",
+            "test_success": 1.0
+          },
+          {
+            "task": "push-wall-v3",
+            "task_index": 1,
+            "steps": 601600,
+            "reason": "budget",
+            "test_success": 0.0
+          },
+          {
+            "task": "faucet-close-v3",
+            "task_index": 2,
+            "steps": 51200,
+            "reason": "success",
+            "test_success": 0.95
+          }
+        ]
+      }
+    ],
+    "vcl": [
+      {
+        "coef": "0.0005",
+        "skipped": false,
+        "exit_code": 0,
+        "seconds": 674.8,
+        "log_dir": "runs/cw10_lambda_vcl_seed0_0p0005",
+        "average_performance": 0.2667,
+        "forgetting": 0.3500000002483527,
+        "final_success": [
+          0.0,
+          0.0,
+          0.8
+        ],
+        "end_of_training": [
+          0.05,
+          1.0,
+          0.8
+        ],
+        "task_stops": [
+          {
+            "task": "hammer-v3",
+            "task_index": 0,
+            "steps": 601600,
+            "reason": "budget",
+            "test_success": 0.3
+          },
+          {
+            "task": "push-wall-v3",
+            "task_index": 1,
+            "steps": 358400,
+            "reason": "success",
+            "test_success": 0.85
+          },
+          {
+            "task": "faucet-close-v3",
+            "task_index": 2,
+            "steps": 76800,
+            "reason": "success",
+            "test_success": 0.9
+          }
+        ]
+      },
+      {
+        "coef": "1",
+        "skipped": false,
+        "exit_code": 0,
+        "seconds": 954.8,
+        "log_dir": "runs/cw10_lambda_vcl_seed0_1",
+        "average_performance": 0.0,
+        "forgetting": 0.0,
+        "final_success": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "end_of_training": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "task_stops": [
+          {
+            "task": "hammer-v3",
+            "task_index": 0,
+            "steps": 601600,
+            "reason": "budget",
+            "test_success": 0.0
+          },
+          {
+            "task": "push-wall-v3",
+            "task_index": 1,
+            "steps": 601600,
+            "reason": "budget",
+            "test_success": 0.0
+          },
+          {
+            "task": "faucet-close-v3",
+            "task_index": 2,
+            "steps": 601600,
+            "reason": "budget",
+            "test_success": 0.0
+          }
+        ]
+      },
+      {
+        "coef": "10",
+        "skipped": false,
+        "exit_code": 0,
+        "seconds": 942.7,
+        "log_dir": "runs/cw10_lambda_vcl_seed0_10",
+        "average_performance": 0.0,
+        "forgetting": 0.0,
+        "final_success": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "end_of_training": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "task_stops": [
+          {
+            "task": "hammer-v3",
+            "task_index": 0,
+            "steps": 601600,
+            "reason": "budget",
+            "test_success": 0.0
+          },
+          {
+            "task": "push-wall-v3",
+            "task_index": 1,
+            "steps": 601600,
+            "reason": "budget",
+            "test_success": 0.0
+          },
+          {
+            "task": "faucet-close-v3",
+            "task_index": 2,
+            "steps": 601600,
+            "reason": "budget",
+            "test_success": 0.0
+          }
+        ]
+      },
+      {
+        "coef": "0.005",
+        "skipped": false,
+        "exit_code": 0,
+        "seconds": 537.6,
+        "log_dir": "runs/cw10_lambda_vcl_seed0_0p005",
+        "average_performance": 0.3333,
+        "forgetting": 0.4833333492279053,
+        "final_success": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "end_of_training": [
+          0.65,
+          0.8,
+          1.0
+        ],
+        "task_stops": [
+          {
+            "task": "hammer-v3",
+            "task_index": 0,
+            "steps": 307200,
+            "reason": "success",
+            "test_success": 0.8
+          },
+          {
+            "task": "push-wall-v3",
+            "task_index": 1,
+            "steps": 435200,
+            "reason": "success",
+            "test_success": 0.85
+          },
+          {
+            "task": "faucet-close-v3",
+            "task_index": 2,
+            "steps": 76800,
+            "reason": "success",
+            "test_success": 1.0
+          }
+        ]
+      },
+      {
+        "coef": "0.1",
+        "skipped": false,
+        "exit_code": 0,
+        "seconds": 589.8,
+        "log_dir": "runs/cw10_lambda_vcl_seed0_0p1",
+        "average_performance": 0.3333,
+        "forgetting": 0.5333333412806193,
+        "final_success": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "end_of_training": [
+          0.75,
+          0.85,
+          1.0
+        ],
+        "task_stops": [
+          {
+            "task": "hammer-v3",
+            "task_index": 0,
+            "steps": 512000,
+            "reason": "success",
+            "test_success": 0.85
+          },
+          {
+            "task": "push-wall-v3",
+            "task_index": 1,
+            "steps": 307200,
+            "reason": "success",
+            "test_success": 0.8
+          },
+          {
+            "task": "faucet-close-v3",
+            "task_index": 2,
+            "steps": 102400,
+            "reason": "success",
+            "test_success": 0.95
+          }
+        ]
+      }
+    ],
+    "online-ewc": [
+      {
+        "coef": "0.0005",
+        "skipped": false,
+        "exit_code": 0,
+        "seconds": 445.2,
+        "log_dir": "runs/cw10_lambda_online-ewc_seed0_0p0005",
+        "average_performance": 0.3333,
+        "forgetting": 0.48333335295319557,
+        "final_success": [
+          0.0,
+          0.05,
+          0.95
+        ],
+        "end_of_training": [
+          0.65,
+          0.85,
+          0.95
+        ],
+        "task_stops": [
+          {
+            "task": "hammer-v3",
+            "task_index": 0,
+            "steps": 281600,
+            "reason": "success",
+            "test_success": 0.85
+          },
+          {
+            "task": "push-wall-v3",
+            "task_index": 1,
+            "steps": 281600,
+            "reason": "success",
+            "test_success": 0.95
+          },
+          {
+            "task": "faucet-close-v3",
+            "task_index": 2,
+            "steps": 76800,
+            "reason": "success",
+            "test_success": 0.95
+          }
+        ]
+      },
+      {
+        "coef": "1",
+        "skipped": false,
+        "exit_code": 0,
+        "seconds": 416.5,
+        "log_dir": "runs/cw10_lambda_online-ewc_seed0_1",
+        "average_performance": 0.3333,
+        "forgetting": 0.4333333472410838,
+        "final_success": [
+          0.15,
+          0.0,
+          0.85
+        ],
+        "end_of_training": [
+          0.85,
+          0.6,
+          0.85
+        ],
+        "task_stops": [
+          {
+            "task": "hammer-v3",
+            "task_index": 0,
+            "steps": 307200,
+            "reason": "success",
+            "test_success": 0.85
+          },
+          {
+            "task": "push-wall-v3",
+            "task_index": 1,
+            "steps": 256000,
+            "reason": "success",
+            "test_success": 0.8
+          },
+          {
+            "task": "faucet-close-v3",
+            "task_index": 2,
+            "steps": 25600,
+            "reason": "success",
+            "test_success": 0.85
+          }
+        ]
+      },
+      {
+        "coef": "10",
+        "skipped": false,
+        "exit_code": 0,
+        "seconds": 642.6,
+        "log_dir": "runs/cw10_lambda_online-ewc_seed0_10",
+        "average_performance": 0.6,
+        "forgetting": 0.29999999205271405,
+        "final_success": [
+          0.0,
+          0.8,
+          1.0
+        ],
+        "end_of_training": [
+          1.0,
+          0.7,
+          1.0
+        ],
+        "task_stops": [
+          {
+            "task": "hammer-v3",
+            "task_index": 0,
+            "steps": 332800,
+            "reason": "success",
+            "test_success": 0.95
+          },
+          {
+            "task": "push-wall-v3",
+            "task_index": 1,
+            "steps": 588800,
+            "reason": "success",
+            "test_success": 0.9
+          },
+          {
+            "task": "faucet-close-v3",
+            "task_index": 2,
+            "steps": 153600,
+            "reason": "success",
+            "test_success": 1.0
+          }
+        ]
+      },
+      {
+        "coef": "2",
+        "skipped": false,
+        "exit_code": 0,
+        "seconds": 718.5,
+        "log_dir": "runs/cw10_lambda_online-ewc_seed0_2",
+        "average_performance": 0.3,
+        "forgetting": 0.050000001986821495,
+        "final_success": [
+          0.0,
+          0.0,
+          0.9
+        ],
+        "end_of_training": [
+          0.15,
+          0.0,
+          0.9
+        ],
+        "task_stops": [
+          {
+            "task": "hammer-v3",
+            "task_index": 0,
+            "steps": 601600,
+            "reason": "budget",
+            "test_success": 0.0
+          },
+          {
+            "task": "push-wall-v3",
+            "task_index": 1,
+            "steps": 601600,
+            "reason": "budget",
+            "test_success": 0.0
+          },
+          {
+            "task": "faucet-close-v3",
+            "task_index": 2,
+            "steps": 25600,
+            "reason": "success",
+            "test_success": 0.85
+          }
+        ]
+      },
+      {
+        "coef": "5",
+        "skipped": false,
+        "exit_code": 0,
+        "seconds": 643.7,
+        "log_dir": "runs/cw10_lambda_online-ewc_seed0_5",
+        "average_performance": 0.8667,
+        "forgetting": 0.04999999205271403,
+        "final_success": [
+          0.9,
+          0.8,
+          0.9
+        ],
+        "end_of_training": [
+          0.95,
+          0.9,
+          0.9
+        ],
+        "task_stops": [
+          {
+            "task": "hammer-v3",
+            "task_index": 0,
+            "steps": 486400,
+            "reason": "success",
+            "test_success": 1.0
+          },
+          {
+            "task": "push-wall-v3",
+            "task_index": 1,
+            "steps": 537600,
+            "reason": "success",
+            "test_success": 0.9
+          },
+          {
+            "task": "faucet-close-v3",
+            "task_index": 2,
+            "steps": 76800,
+            "reason": "success",
+            "test_success": 0.9
+          }
+        ]
+      }
+    ],
+    "l2-init": [
+      {
+        "coef": "0.0005",
+        "skipped": false,
+        "exit_code": 0,
+        "seconds": 713.6,
+        "log_dir": "runs/cw10_lambda_l2-init_seed0_0p0005",
+        "average_performance": 0.25,
+        "forgetting": 0.050000001986821495,
+        "final_success": [
+          0.0,
+          0.0,
+          0.75
+        ],
+        "end_of_training": [
+          0.0,
+          0.15,
+          0.75
+        ],
+        "task_stops": [
+          {
+            "task": "hammer-v3",
+            "task_index": 0,
+            "steps": 601600,
+            "reason": "budget",
+            "test_success": 0.0
+          },
+          {
+            "task": "push-wall-v3",
+            "task_index": 1,
+            "steps": 601600,
+            "reason": "budget",
+            "test_success": 0.15
+          },
+          {
+            "task": "faucet-close-v3",
+            "task_index": 2,
+            "steps": 51200,
+            "reason": "success",
+            "test_success": 0.85
+          }
+        ]
+      },
+      {
+        "coef": "1",
+        "skipped": false,
+        "exit_code": 0,
+        "seconds": 941.7,
+        "log_dir": "runs/cw10_lambda_l2-init_seed0_1",
+        "average_performance": 0.0,
+        "forgetting": 0.0,
+        "final_success": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "end_of_training": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "task_stops": [
+          {
+            "task": "hammer-v3",
+            "task_index": 0,
+            "steps": 601600,
+            "reason": "budget",
+            "test_success": 0.0
+          },
+          {
+            "task": "push-wall-v3",
+            "task_index": 1,
+            "steps": 601600,
+            "reason": "budget",
+            "test_success": 0.0
+          },
+          {
+            "task": "faucet-close-v3",
+            "task_index": 2,
+            "steps": 601600,
+            "reason": "budget",
+            "test_success": 0.0
+          }
+        ]
+      },
+      {
+        "coef": "10",
+        "skipped": false,
+        "exit_code": 0,
+        "seconds": 931.3,
+        "log_dir": "runs/cw10_lambda_l2-init_seed0_10",
+        "average_performance": 0.0,
+        "forgetting": 0.0,
+        "final_success": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "end_of_training": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "task_stops": [
+          {
+            "task": "hammer-v3",
+            "task_index": 0,
+            "steps": 601600,
+            "reason": "budget",
+            "test_success": 0.0
+          },
+          {
+            "task": "push-wall-v3",
+            "task_index": 1,
+            "steps": 601600,
+            "reason": "budget",
+            "test_success": 0.0
+          },
+          {
+            "task": "faucet-close-v3",
+            "task_index": 2,
+            "steps": 601600,
+            "reason": "budget",
+            "test_success": 0.0
+          }
+        ]
+      },
+      {
+        "coef": "0.005",
+        "skipped": false,
+        "exit_code": 0,
+        "seconds": 753.7,
+        "log_dir": "runs/cw10_lambda_l2-init_seed0_0p005",
+        "average_performance": 0.2833,
+        "forgetting": 0.0,
+        "final_success": [
+          0.0,
+          0.0,
+          0.85
+        ],
+        "end_of_training": [
+          0.0,
+          0.0,
+          0.85
+        ],
+        "task_stops": [
+          {
+            "task": "hammer-v3",
+            "task_index": 0,
+            "steps": 601600,
+            "reason": "budget",
+            "test_success": 0.0
+          },
+          {
+            "task": "push-wall-v3",
+            "task_index": 1,
+            "steps": 601600,
+            "reason": "budget",
+            "test_success": 0.0
+          },
+          {
+            "task": "faucet-close-v3",
+            "task_index": 2,
+            "steps": 153600,
+            "reason": "success",
+            "test_success": 0.9
+          }
+        ]
+      },
+      {
+        "coef": "0.1",
+        "skipped": false,
+        "exit_code": 0,
+        "seconds": 800.7,
+        "log_dir": "runs/cw10_lambda_l2-init_seed0_0p1",
+        "average_performance": 0.3333,
+        "forgetting": 0.0,
+        "final_success": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "end_of_training": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "task_stops": [
+          {
+            "task": "hammer-v3",
+            "task_index": 0,
+            "steps": 601600,
+            "reason": "budget",
+            "test_success": 0.0
+          },
+          {
+            "task": "push-wall-v3",
+            "task_index": 1,
+            "steps": 601600,
+            "reason": "budget",
+            "test_success": 0.0
+          },
+          {
+            "task": "faucet-close-v3",
+            "task_index": 2,
+            "steps": 256000,
+            "reason": "success",
+            "test_success": 1.0
+          }
+        ]
+      }
+    ],
+    "weight-decay": [
+      {
+        "coef": "0.0005",
+        "skipped": false,
+        "exit_code": 0,
+        "seconds": 419.3,
+        "log_dir": "runs/cw10_lambda_weight-decay_seed0_0p0005",
+        "average_performance": 0.3,
+        "forgetting": 0.5,
+        "final_success": [
+          0.0,
+          0.0,
+          0.9
+        ],
+        "end_of_training": [
+          0.95,
+          0.55,
+          0.9
+        ],
+        "task_stops": [
+          {
+            "task": "hammer-v3",
+            "task_index": 0,
+            "steps": 230400,
+            "reason": "success",
+            "test_success": 1.0
+          },
+          {
+            "task": "push-wall-v3",
+            "task_index": 1,
+            "steps": 332800,
+            "reason": "success",
+            "test_success": 0.85
+          },
+          {
+            "task": "faucet-close-v3",
+            "task_index": 2,
+            "steps": 51200,
+            "reason": "success",
+            "test_success": 0.8
+          }
+        ]
+      }
+    ]
+  }
+}

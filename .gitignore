@@ -2,6 +2,22 @@ __pycache__/
 *.pyc
 reports/
 
+# Weights and replay live on the external disk. `runs` is a symlink.
+*.msgpack
+*.npz
+*.zip
+*.pdf
+
+# Queue logs and results, not the queue json itself.
+queues/*.log
+queues/*.result.json
+queues/.run_queue.lock
+queues/status.txt
+
 # Local ResearcherOS skill copies (source: ../ResearcherOS/agents/skills)
 .agents/
 skills-lock.json
+koi-structure/
+.koi-sync-worktree/
+.koi-sync-bootstrap/
+/koi-research

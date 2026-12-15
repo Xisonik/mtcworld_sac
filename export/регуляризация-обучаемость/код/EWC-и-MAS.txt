@@ -1,0 +1,43 @@
+cw_sac/regularize.py, строки 1080–1120
+
+ 1080  class EWC(_Quadratic):
+ 1081      """Per-task diagonal Fisher of ``log π(a|s)``, each with its own anchor.
+ 1082  
+ 1083      ``R = 1/2 Σ_{j<k} Σ_i F_{j,i} (θ_i - θ*_{j,i})^2``. Fisher is the
+ 1084      expectation of the squared score under the actor's own Gaussian, in closed
+ 1085      form. Replay actions are not the policy, so they are not used. Critic
+ 1086      weights are not part of that Fisher.
+ 1087      """
+ 1088  
+ 1089      name = "ewc"
+ 1090      half = True
+ 1091      estimate = "fisher"
+ 1092  
+ 1093      def initial_pack(self, params: Params) -> RegPack:
+ 1094          pack = super().initial_pack(params)
+ 1095          return pack._replace(
+ 1096              ewc_anchor=_stack_zeros(params.actor, self.num_tasks),
+ 1097              ewc_fisher=_stack_zeros(params.actor, self.num_tasks),
+ 1098          )
+ 1099  
+ 1100      def actor_penalty(self, actor_params, params, targets, batch, ref, pack, rng_pi, rng_aux, task_idx):
+ 1101          del params, targets, batch, ref, rng_pi, rng_aux, task_idx
+ 1102  
+ 1103          def one(fisher, anchor):
+ 1104              return weighted_sq(actor_params, anchor, fisher)
+ 1105  
+ 1106          per_task = jax.vmap(one)(pack.ewc_fisher, pack.ewc_anchor)
+ 1107          mask = (jnp.arange(self.num_tasks) < pack.task_count).astype(per_task.dtype)
+ 1108          return jnp.float32(0.5 * self.coef) * jnp.sum(per_task * mask)
+ 1109  
+ 1110  
+ 1111  class MAS(_Quadratic):
+ 1112      """Sensitivity of ``||μ||^2`` for the actor, accumulated onto one anchor.
+ 1113  
+ 1114      Aljundi et al. and Continual World both keep the parameters from the end
+ 1115      of the previous task and add each task's ``Ω``. The penalty is
+ 1116      ``Σ_i Ω_i (θ_i - θ*_i)^2``, not a separate anchor per task.
+ 1117      """
+ 1118  
+ 1119      name = "mas"
+ 1120      estimate = "mas"

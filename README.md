@@ -71,3 +71,17 @@ Success в матрице — стохастическая политика, 10 
 python train.py --seed 0 --log-dir runs/cw10 \
   --start-task 2 --resume runs/cw10/task_1.msgpack
 ```
+
+## Геометрия независимых политик
+
+Отдельный эксперимент, не continual learning: по одному SAC-актору на задачу и сид. Trainer, сеть и оценка те же, запуски в таблицу `experiments` не пишутся. Решения, пробы и метрики — в `geometry/README.md`.
+
+```bash
+python -m geometry check
+python -m geometry train --config configs/geometry_pilot.json
+python -m geometry probes --config configs/geometry_pilot.json
+python -m geometry analyze --config configs/geometry_pilot.json
+python -m geometry report --config configs/geometry_pilot.json
+```
+
+Пилот — 4 задачи × 3 сида. Полная сетка — `configs/geometry_full.json`, 10 × 20. Уже готовый сид при повторном запуске пропускается. Сид, у которого стохастический success дошёл до 100%, заканчивается сразу и не дожидается миллиона шагов.

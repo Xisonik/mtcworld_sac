@@ -1,0 +1,37 @@
+cw_sac/regularize.py, строки 1013–1047
+
+ 1013  def _quad(coef, half, tree, anchor, weight, pack):
+ 1014      scale = jnp.float32(0.5 * coef if half else coef)
+ 1015      return _previous(pack, scale * weighted_sq(tree, anchor, weight))
+ 1016  
+ 1017  
+ 1018  class _Quadratic(RegularizedSAC):
+ 1019      def actor_penalty(self, actor_params, params, targets, batch, ref, pack, rng_pi, rng_aux, task_idx):
+ 1020          del params, targets, batch, ref, rng_pi, rng_aux
+ 1021          weight = pack.imp_actor
+ 1022          if self.mask_heads:
+ 1023              weight = zero_current_head(weight, task_idx, self.num_tasks)
+ 1024          return _quad(self.coef, self.half, actor_params, pack.anchor_actor, weight, pack)
+ 1025  
+ 1026      def critic_penalty(self, box, params, targets, batch, ref, pack, rng_next, rng_aux, task_idx):
+ 1027          del params, targets, batch, ref, rng_next, rng_aux
+ 1028          if not self.regularize_critic:
+ 1029              return jnp.float32(0.0)
+ 1030          w1 = pack.imp_critic1
+ 1031          w2 = pack.imp_critic2
+ 1032          if self.mask_heads:
+ 1033              w1 = zero_current_head(w1, task_idx, self.num_tasks)
+ 1034              w2 = zero_current_head(w2, task_idx, self.num_tasks)
+ 1035          return _quad(self.coef, self.half, box.critic1, pack.anchor_critic1, w1, pack) + _quad(
+ 1036              self.coef, self.half, box.critic2, pack.anchor_critic2, w2, pack
+ 1037          )
+ 1038  
+ 1039      def alpha_penalty(self, log_alpha, pack, task_idx):
+ 1040          if not self.regularize_alpha:
+ 1041              return jnp.float32(0.0)
+ 1042          diff = jnp.square(log_alpha - pack.anchor_alpha)
+ 1043          if self.mask_heads:
+ 1044              keep = (jnp.arange(self.num_tasks) != jnp.asarray(task_idx))[:, None]
+ 1045              diff = diff * keep.astype(diff.dtype)
+ 1046          scale = jnp.float32(0.5 * self.coef if self.half else self.coef)
+ 1047          return _previous(pack, scale * jnp.sum(diff))

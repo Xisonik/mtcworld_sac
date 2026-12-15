@@ -1,0 +1,145 @@
+{
+  "created": "2026-12-10T13:03:10+03:00",
+  "runs": [
+    {
+      "name": "bc CW10 seed 0 paper",
+      "algorithm": "reg",
+      "tasks": "CW10",
+      "seed": 0,
+      "comment": "reg:bc.paper",
+      "argv": [
+        "train_reg.py",
+        "--seed",
+        "0",
+        "--tasks",
+        "CW10",
+        "--regularizer",
+        "bc",
+        "--log-dir",
+        "runs/cw10_reg_bc_seed0_paper",
+        "--comment",
+        "reg:bc.paper"
+      ]
+    },
+    {
+      "name": "feature-distill CW10 seed 0 paper",
+      "algorithm": "reg",
+      "tasks": "CW10",
+      "seed": 0,
+      "comment": "reg:feature-distill.paper",
+      "argv": [
+        "train_reg.py",
+        "--seed",
+        "0",
+        "--tasks",
+        "CW10",
+        "--regularizer",
+        "feature-distill",
+        "--log-dir",
+        "runs/cw10_reg_feature-distill_seed0_paper",
+        "--comment",
+        "reg:feature-distill.paper"
+      ]
+    },
+    {
+      "name": "vcl CW10 seed 0 paper",
+      "algorithm": "reg",
+      "tasks": "CW10",
+      "seed": 0,
+      "comment": "reg:vcl.paper",
+      "argv": [
+        "train_reg.py",
+        "--seed",
+        "0",
+        "--tasks",
+        "CW10",
+        "--regularizer",
+        "vcl",
+        "--log-dir",
+        "runs/cw10_reg_vcl_seed0_paper",
+        "--comment",
+        "reg:vcl.paper"
+      ]
+    },
+    {
+      "name": "si CW10 seed 0 paper",
+      "algorithm": "reg",
+      "tasks": "CW10",
+      "seed": 0,
+      "comment": "reg:si.paper",
+      "argv": [
+        "train_reg.py",
+        "--seed",
+        "0",
+        "--tasks",
+        "CW10",
+        "--regularizer",
+        "si",
+        "--log-dir",
+        "runs/cw10_reg_si_seed0_paper",
+        "--comment",
+        "reg:si.paper"
+      ]
+    },
+    {
+      "name": "online-ewc CW10 seed 0 paper",
+      "algorithm": "reg",
+      "tasks": "CW10",
+      "seed": 0,
+      "comment": "reg:online-ewc.paper",
+      "argv": [
+        "train_reg.py",
+        "--seed",
+        "0",
+        "--tasks",
+        "CW10",
+        "--regularizer",
+        "online-ewc",
+        "--log-dir",
+        "runs/cw10_reg_online-ewc_seed0_paper",
+        "--comment",
+        "reg:online-ewc.paper"
+      ]
+    },
+    {
+      "name": "feature-replay CW10 seed 0 paper",
+      "algorithm": "reg",
+      "tasks": "CW10",
+      "seed": 0,
+      "comment": "reg:feature-replay.paper",
+      "argv": [
+        "train_reg.py",
+        "--seed",
+        "0",
+        "--tasks",
+        "CW10",
+        "--regularizer",
+        "feature-replay",
+        "--log-dir",
+        "runs/cw10_reg_feature-replay_seed0_paper",
+        "--comment",
+        "reg:feature-replay.paper"
+      ]
+    },
+    {
+      "name": "l2 CW10 seed 0 paper",
+      "algorithm": "reg",
+      "tasks": "CW10",
+      "seed": 0,
+      "comment": "reg:l2.paper",
+      "argv": [
+        "train_reg.py",
+        "--seed",
+        "0",
+        "--tasks",
+        "CW10",
+        "--regularizer",
+        "l2",
+        "--log-dir",
+        "runs/cw10_reg_l2_seed0_paper",
+        "--comment",
+        "reg:l2.paper"
+      ]
+    }
+  ]
+}

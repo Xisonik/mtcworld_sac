@@ -1,0 +1,11 @@
+Куски взяты из репозитория как есть, с номерами строк.
+
+- потеря-SAC-актера-и-критика.txt: cw_sac/agent.py, строки 205–229
+- квадрат-отклонения-от-якоря.txt: cw_sac/regularize.py, строки 190–211
+- обновление-потеря-плюс-штраф.txt: cw_sac/regularize.py, строки 627–701
+- накопление-SI-по-пути.txt: cw_sac/regularize.py, строки 763–770
+- оценка-важности-и-снимок-задачи.txt: cw_sac/regularize.py, строки 796–932
+- общий-квадратичный-штраф.txt: cw_sac/regularize.py, строки 1013–1047
+- EWC-и-MAS.txt: cw_sac/regularize.py, строки 1080–1120
+- SI.txt: cw_sac/regularize.py, строки 1316–1326
+- выравнивание-важности.txt: cw_sac/regularize.py, строки 256–279

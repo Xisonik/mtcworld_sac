@@ -1,0 +1,77 @@
+{
+  "created": "2026-12-14T17:14:00+03:00",
+  "runs": [
+    {
+      "name": "si ortho faucet-close seed 0",
+      "algorithm": "reg",
+      "tasks": "CW10",
+      "seed": 0,
+      "comment": "ortho-faucet",
+      "argv": [
+        "train_reg.py",
+        "--seed", "0",
+        "--tasks", "CW10",
+        "--num-tasks", "2",
+        "--regularizer", "si",
+        "--reg-coef", "0.005",
+        "--start-task", "1",
+        "--resume", "runs/cw10_penalty_si_seed0_task0/task_0.msgpack",
+        "--next-task", "faucet-close-v3",
+        "--steps-per-task", "499200",
+        "--success-stop", "0.8",
+        "--solve-steps", "0",
+        "--log-every", "51200",
+        "--log-dir", "runs/hw_si_ortho_faucet_seed0",
+        "--comment", "ortho-faucet"
+      ]
+    },
+    {
+      "name": "si ortho stick-pull seed 0",
+      "algorithm": "reg",
+      "tasks": "CW10",
+      "seed": 0,
+      "comment": "ortho-stick",
+      "argv": [
+        "train_reg.py",
+        "--seed", "0",
+        "--tasks", "CW10",
+        "--num-tasks", "2",
+        "--regularizer", "si",
+        "--reg-coef", "0.005",
+        "--start-task", "1",
+        "--resume", "runs/cw10_penalty_si_seed0_task0/task_0.msgpack",
+        "--next-task", "stick-pull-v3",
+        "--steps-per-task", "499200",
+        "--success-stop", "0.8",
+        "--solve-steps", "0",
+        "--log-every", "51200",
+        "--log-dir", "runs/hw_si_ortho_stick_seed0",
+        "--comment", "ortho-stick"
+      ]
+    },
+    {
+      "name": "si ortho peg-unplug seed 0",
+      "algorithm": "reg",
+      "tasks": "CW10",
+      "seed": 0,
+      "comment": "ortho-peg",
+      "argv": [
+        "train_reg.py",
+        "--seed", "0",
+        "--tasks", "CW10",
+        "--num-tasks", "2",
+        "--regularizer", "si",
+        "--reg-coef", "0.005",
+        "--start-task", "1",
+        "--resume", "runs/cw10_penalty_si_seed0_task0/task_0.msgpack",
+        "--next-task", "peg-unplug-side-v3",
+        "--steps-per-task", "499200",
+        "--success-stop", "0.8",
+        "--solve-steps", "0",
+        "--log-every", "51200",
+        "--log-dir", "runs/hw_si_ortho_peg_seed0",
+        "--comment", "ortho-peg"
+      ]
+    }
+  ]
+}

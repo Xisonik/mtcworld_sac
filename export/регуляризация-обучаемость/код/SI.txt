@@ -1,0 +1,13 @@
+cw_sac/regularize.py, строки 1316–1326
+
+ 1316  
+ 1317  class SI(_Quadratic):
+ 1318      """Path-integral importance from the SAC gradient, not the regularized gradient.
+ 1319  
+ 1320      ``ω ← ω - g_task Δθ`` on every update, then
+ 1321      ``Ω ← Ω + max(ω / ((θ* - θ_start)^2 + ξ), 0)``. The critic is free unless
+ 1322      ``regularize_critic=True``.
+ 1323      """
+ 1324  
+ 1325      name = "si"
+ 1326      use_si = True

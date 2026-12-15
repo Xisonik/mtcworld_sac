@@ -1,0 +1,139 @@
+cw_sac/regularize.py, строки 796–932
+
+  796      def _estimate_importance(self, params: Params, obs, action):
+  797          """Fisher or MAS importance on states from the finished task.
+  798  
+  799          The actor Fisher is the expectation of the squared score under the
+  800          actor's own diagonal Gaussian. For each action dimension that is
+  801          ``(d mu / d theta)^2 / sigma^2 + 2 (d log sigma / d theta)^2``. Tanh
+  802          does not change it: the squashing correction does not depend on the
+  803          parameters. Replay actions are not samples from this policy.
+  804          """
+  805  
+  806          def actor_fisher(actor_params, obs_i, act_i):
+  807              del act_i
+  808  
+  809              def outputs(candidate):
+  810                  mu, log_std = self.actor.apply(candidate, obs_i[None])
+  811                  return mu[0], log_std[0]
+  812  
+  813              _mu, log_std = outputs(actor_params)
+  814              jac_mu, jac_log_std = jax.jacrev(outputs)(actor_params)
+  815              inv_var = jnp.exp(jnp.float32(-2.0) * log_std)
+  816  
+  817              def one(d_mu, d_log_std):
+  818                  weight = inv_var.reshape((-1,) + (1,) * (d_mu.ndim - 1))
+  819                  return jnp.sum(
+  820                      jnp.square(d_mu) * weight + jnp.float32(2.0) * jnp.square(d_log_std), axis=0
+  821                  )
+  822  
+  823              return jax.tree.map(one, jac_mu, jac_log_std)
+  824  
+  825          def actor_mas(actor_params, obs_i, act_i):
+  826              del act_i
+  827  
+  828              def norm(candidate):
+  829                  mu, _log_std = self.actor.apply(candidate, obs_i[None])
+  830                  return jnp.sum(jnp.square(mu))
+  831  
+  832              return jax.tree.map(jnp.abs, jax.grad(norm)(actor_params))
+  833  
+  834          def critic_fisher(critic_params, obs_i, act_i):
+  835              def value(candidate):
+  836                  return self.critic.apply(candidate, obs_i[None], act_i[None])[0]
+  837  
+  838              return jax.tree.map(jnp.square, jax.grad(value)(critic_params))
+  839  
+  840          def critic_mas(critic_params, obs_i, act_i):
+  841              def norm(candidate):
+  842                  return jnp.square(self.critic.apply(candidate, obs_i[None], act_i[None])[0])
+  843  
+  844              return jax.tree.map(jnp.abs, jax.grad(norm)(critic_params))
+  845  
+  846          fisher = self.estimate == "fisher"
+  847          actor = self._reduce(actor_fisher if fisher else actor_mas, params.actor, obs, action)
+  848          if self.regularize_critic:
+  849              critic_one = critic_fisher if fisher else critic_mas
+  850              critic1 = self._reduce(critic_one, params.critic1, obs, action)
+  851              critic2 = self._reduce(critic_one, params.critic2, obs, action)
+  852          else:
+  853              critic1 = _zeros_like(params.critic1)
+  854              critic2 = _zeros_like(params.critic2)
+  855          return actor, critic1, critic2
+  856  
+  857      def consolidate(self, params: Params, buf: dict, pack: RegPack, rng: jax.Array, task_idx: int = 0) -> RegPack:
+  858          """Snapshot this task: anchor, importance, and a slice of its replay."""
+  859          del task_idx
+  860          rng, mem_rng, stat_rng = jax.random.split(rng, 3)
+  861          if self.stores_memory:
+  862              if self.pair_actions:
+  863                  pack = self._store_jump_memory(params, buf, pack, mem_rng)
+  864              else:
+  865                  pack = self._store_memory(params, replay.sample(buf, mem_rng, self.per_task), pack, mem_rng)
+  866          if type(self) is EWC:
+  867              batch = replay.sample(buf, stat_rng, self.stat_batch)
+  868              fresh_actor, _c1, _c2 = self._estimate(params, batch["obs"], batch["action"])
+  869              pack = self._write_ewc(pack, params.actor, fresh_actor)
+  870          elif self.estimate is not None:
+  871              batch = replay.sample(buf, stat_rng, self.stat_batch)
+  872              fresh = self._estimate(params, batch["obs"], batch["action"])
+  873              pack = self._fold_estimate(pack, fresh)
+  874          if self.use_si:
+  875              pack = self._fold_si(params, pack)
+  876          return pack._replace(
+  877              anchor_actor=params.actor,
+  878              anchor_critic1=params.critic1,
+  879              anchor_critic2=params.critic2,
+  880              anchor_alpha=params.log_alpha,
+  881              si_start_actor=params.actor,
+  882              si_start_critic1=params.critic1,
+  883              si_start_critic2=params.critic2,
+  884              si_start_alpha=params.log_alpha,
+  885              has_previous=jnp.bool_(True),
+  886          )
+  887  
+  888      def _write_ewc(self, pack: RegPack, actor, fisher) -> RegPack:
+  889          idx = pack.task_count
+  890  
+  891          def write(slot, value):
+  892              return slot.at[idx].set(value)
+  893  
+  894          return pack._replace(
+  895              ewc_anchor=jax.tree.map(write, pack.ewc_anchor, actor),
+  896              ewc_fisher=jax.tree.map(write, pack.ewc_fisher, fisher),
+  897              task_count=pack.task_count + jnp.int32(1),
+  898          )
+  899  
+  900      def _fold_estimate(self, pack: RegPack, fresh) -> RegPack:
+  901          actor, critic1, critic2 = fresh
+  902          if self.online_gamma is None:
+  903              return pack._replace(
+  904                  imp_actor=_add(pack.imp_actor, actor),
+  905                  imp_critic1=_add(pack.imp_critic1, critic1),
+  906                  imp_critic2=_add(pack.imp_critic2, critic2),
+  907              )
+  908          gamma = jnp.float32(self.online_gamma)
+  909          actor = _mean_normalize(actor)
+  910          critic1 = _mean_normalize(critic1)
+  911          critic2 = _mean_normalize(critic2)
+  912          return pack._replace(
+  913              imp_actor=_add(_scale(pack.imp_actor, gamma), actor),
+  914              imp_critic1=_add(_scale(pack.imp_critic1, gamma), critic1),
+  915              imp_critic2=_add(_scale(pack.imp_critic2, gamma), critic2),
+  916          )
+  917  
+  918      def _fold_si(self, params: Params, pack: RegPack) -> RegPack:
+  919          xi = jnp.float32(self.si_xi)
+  920  
+  921          def one(omega, now, start, old):
+  922              delta = now - start
+  923              return old + omega / (jnp.square(delta) + xi)
+  924  
+  925          return pack._replace(
+  926              imp_actor=jax.tree.map(one, pack.si_actor, params.actor, pack.si_start_actor, pack.imp_actor),
+  927              imp_critic1=jax.tree.map(one, pack.si_critic1, params.critic1, pack.si_start_critic1, pack.imp_critic1),
+  928              imp_critic2=jax.tree.map(one, pack.si_critic2, params.critic2, pack.si_start_critic2, pack.imp_critic2),
+  929              si_actor=_zeros_like(pack.si_actor),
+  930              si_critic1=_zeros_like(pack.si_critic1),
+  931              si_critic2=_zeros_like(pack.si_critic2),
+  932          )
